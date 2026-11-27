@@ -245,7 +245,10 @@ export async function signUp(email: string, password: string, name?: string) {
       error: null,
     };
   } catch (error) {
-    return { data: { user: null, confirmed: false }, error: error as Error };
+    // The account pool's sign-up check (lyr-auth-link) speaks through Cognito as "PreSignUp failed with error <message>."
+    const message = (error as Error).message ?? '';
+    const cleaned = message.replace(/^PreSignUp failed with error\s*/i, '').replace(/\.\.$/, '.');
+    return { data: { user: null, confirmed: false }, error: cleaned === message ? (error as Error) : new Error(cleaned) };
   }
 }
 

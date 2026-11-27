@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { takeReturnTo } from '@/lib/returnTo';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { completeFederatedSignIn } from '@/lib/auth';
+import { completeFederatedSignIn, signInWithFederatedProvider } from '@/lib/auth';
 import { useAuth } from '@/context/AuthContext';
 
 export default function AuthCallbackPage() {
@@ -17,8 +17,20 @@ export default function AuthCallbackPage() {
     const code = params.get('code');
     const oauthError = params.get('error_description') || params.get('error');
 
+    // The first Google/Facebook sign-in after the account pool links it to an existing account (lyr-auth-link) can be
+    // turned away once by Cognito ("Already found an entry for username Google_..."); it works on the retry
+    const linked = oauthError?.match(/already found an entry for username (Google|Facebook)_/i);
+    if (linked && !sessionStorage.getItem('lyrtrip_link_retry')) {
+      sessionStorage.setItem('lyrtrip_link_retry', '1');
+      const provider = linked[1].toLowerCase() === 'facebook' ? 'Facebook' : 'Google';
+      void signInWithFederatedProvider(provider);
+      return;
+    }
+    sessionStorage.removeItem('lyrtrip_link_retry');
+
     if (oauthError) {
-      setError(oauthError);
+      // The account pool's sign-up check speaks through Cognito as "PreSignUp failed with error <message>."
+      setError(oauthError.replace(/^PreSignUp failed with error\s*/i, '').replace(/\.\.$/, '.'));
       return;
     }
 
