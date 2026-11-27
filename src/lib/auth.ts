@@ -14,6 +14,7 @@ type StoredSession = {
   idToken?: string;
   refreshToken?: string;
   expiresAt?: number;
+  clientId?: string; // which Lyr sign-in issued it (Lyr or Lyrcloud pool), for refreshing
 };
 
 export type AuthProvider = 'cognito' | 'Google' | 'Facebook' | 'WeChat' | 'Phone';
@@ -45,6 +46,10 @@ function getConfig() {
 function getClient() {
   return new CognitoIdentityProviderClient({ region: getConfig().region });
 }
+
+// One login for the Lyr apps: Lyrcloud (and Lyrsoft) accounts sign in too, through Lyrtrip's app client in the
+// Lyrcloud pool; the API links them to the Lyrtrip account with the same verified email.
+const lyrcloudClientId = process.env.NEXT_PUBLIC_LYRCLOUD_CLIENT_ID || '11gg2nscgf13vbtghmrm1b3oaf';
 
 function getStoredSession(): StoredSession | null {
   if (typeof window === 'undefined') {
@@ -148,7 +153,7 @@ async function freshSession(): Promise<StoredSession | null> {
       const response = await getClient().send(
         new InitiateAuthCommand({
           AuthFlow: 'REFRESH_TOKEN_AUTH',
-          ClientId: getConfig().clientId,
+          ClientId: session.clientId ?? getConfig().clientId,
           AuthParameters: { REFRESH_TOKEN: session.refreshToken! },
         })
       );
@@ -159,6 +164,7 @@ async function freshSession(): Promise<StoredSession | null> {
         idToken: result.IdToken ?? session.idToken,
         refreshToken: result.RefreshToken ?? session.refreshToken,
         expiresAt: result.ExpiresIn ? Date.now() + result.ExpiresIn * 1000 : undefined,
+        clientId: session.clientId,
       };
       setStoredSession(renewed);
       return renewed;
@@ -294,16 +300,33 @@ export async function resendConfirmationCode(email: string) {
  */
 export async function signIn(email: string, password: string) {
   try {
-    const response = await getClient().send(
-      new InitiateAuthCommand({
-        AuthFlow: 'USER_PASSWORD_AUTH',
-        ClientId: getConfig().clientId,
-        AuthParameters: {
-          USERNAME: email,
-          PASSWORD: password,
-        },
-      })
-    );
+    let clientId = getConfig().clientId;
+    let response;
+    try {
+      response = await getClient().send(
+        new InitiateAuthCommand({
+          AuthFlow: 'USER_PASSWORD_AUTH',
+          ClientId: clientId,
+          AuthParameters: {
+            USERNAME: email,
+            PASSWORD: password,
+          },
+        })
+      );
+    } catch (lyrError) {
+      // Not a Lyr account with these details: the same email and password may be a Lyrcloud (or Lyrsoft) account
+      const name = (lyrError as Error).name;
+      if (!lyrcloudClientId || !email.includes('@') || !['NotAuthorizedException', 'UserNotFoundException'].includes(name)) throw lyrError;
+      try {
+        response = await getClient().send(new InitiateAuthCommand({
+          AuthFlow: 'USER_PASSWORD_AUTH', ClientId: lyrcloudClientId,
+          AuthParameters: { USERNAME: email.trim().toLowerCase(), PASSWORD: password },
+        }));
+        clientId = lyrcloudClientId;
+      } catch {
+        throw lyrError;
+      }
+    }
 
     const result = response.AuthenticationResult;
 
@@ -320,6 +343,7 @@ export async function signIn(email: string, password: string) {
       idToken: result.IdToken,
       refreshToken: result.RefreshToken,
       expiresAt,
+      clientId,
     });
 
     return { data: { user: userFromToken(result.AccessToken) }, error: null };

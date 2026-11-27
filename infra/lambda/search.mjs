@@ -352,17 +352,53 @@ async function getDb() {
   return client.db(process.env.MONGODB_DB_NAME || 'lyrtrip');
 }
 
+// One login for the Lyr apps: Lyr accounts (this pool) and Lyrcloud accounts (Lyrcloud, Lyrsoft) both sign in, the
+// latter through Lyrtrip's app client in the Lyrcloud pool. lyrtripSubFor() maps a Lyrcloud sign-in to the Lyrtrip
+// account with the same verified email, so one person has one account.
+const LYRCLOUD_POOL_ID = process.env.LYRCLOUD_USER_POOL_ID || 'us-east-1_cWNxc9tns';
+const LYRCLOUD_CLIENT_ID = process.env.LYRCLOUD_CLIENT_ID || '11gg2nscgf13vbtghmrm1b3oaf';
+
+function bothPools(tokenUse) {
+  return [
+    { userPoolId: process.env.COGNITO_USER_POOL_ID, tokenUse, clientId: process.env.COGNITO_USER_POOL_CLIENT_ID },
+    ...(LYRCLOUD_POOL_ID && LYRCLOUD_CLIENT_ID ? [{ userPoolId: LYRCLOUD_POOL_ID, tokenUse, clientId: LYRCLOUD_CLIENT_ID }] : []),
+  ];
+}
+
+const fromLyrcloud = claims => String(claims.iss ?? '').endsWith(`/${LYRCLOUD_POOL_ID}`);
+
+// The Lyrtrip account a Lyrcloud sign-in uses: the one it was linked to before; else the Lyr account with the same
+// VERIFIED email (looked up in the Lyr pool); else its own. A sign-in that already has Lyrtrip data keeps it.
+async function lyrtripSubFor(claims) {
+  const cloudSub = String(claims.sub);
+  const db = await getDb();
+  const identities = db.collection('identities');
+  const known = await identities.findOne({ _id: `lyrcloud#${cloudSub}` });
+  if (known) return known.account;
+  if (!claims.email) return cloudSub;   // an access token: only an existing link is used
+  let account = cloudSub, linkedBy = 'new';
+  const verified = String(claims.email_verified) === 'true' || Boolean(claims.identities);
+  const hasOwn = await db.collection('accounts').findOne({ _id: cloudSub }, { projection: { _id: 1 } });
+  if (verified && !hasOwn) {
+    try {
+      const u = await getCognitoClient().send(new AdminGetUserCommand({ UserPoolId: process.env.COGNITO_USER_POOL_ID, Username: String(claims.email).toLowerCase() }));
+      const attrs = Object.fromEntries((u.UserAttributes ?? []).map(a => [a.Name, a.Value]));
+      if (attrs.sub && attrs.email_verified === 'true') { account = attrs.sub; linkedBy = 'email'; }
+    } catch (err) {
+      if (err.name !== 'UserNotFoundException') throw err;   // unsure: try again on the next sign-in
+    }
+  }
+  await identities.updateOne({ _id: `lyrcloud#${cloudSub}` },
+    { $setOnInsert: { account, pool: 'lyrcloud', email: String(claims.email ?? ''), linkedBy, at: new Date().toISOString() } },
+    { upsert: true });
+  return (await identities.findOne({ _id: `lyrcloud#${cloudSub}` })).account;
+}
+
 function getVerifier() {
   if (!process.env.COGNITO_USER_POOL_ID || !process.env.COGNITO_USER_POOL_CLIENT_ID) {
     throw new Error('Cognito JWT verification is not configured.');
   }
-  if (!verifier) {
-    verifier = CognitoJwtVerifier.create({
-      userPoolId: process.env.COGNITO_USER_POOL_ID,
-      tokenUse: 'access',
-      clientId: process.env.COGNITO_USER_POOL_CLIENT_ID,
-    });
-  }
+  verifier ??= CognitoJwtVerifier.create(bothPools('access'));
   return verifier;
 }
 
@@ -370,7 +406,8 @@ async function getAuthenticatedUser(event) {
   const authorization = event.headers?.authorization || event.headers?.Authorization || '';
   const token = authorization.startsWith('Bearer ') ? authorization.slice('Bearer '.length) : '';
   if (!token) return null;
-  return getVerifier().verify(token);
+  const claims = await getVerifier().verify(token);
+  return fromLyrcloud(claims) ? { ...claims, sub: await lyrtripSubFor(claims), lyrcloudSub: claims.sub } : claims;
 }
 
 const json = (statusCode, body) => ({
@@ -1899,15 +1936,14 @@ let idVerifier;
 // Resolves to { sub, email, name }.
 async function requireUser(idToken) {
   if (!process.env.COGNITO_USER_POOL_ID || !process.env.COGNITO_USER_POOL_CLIENT_ID) throw new Error('Sign-in is not configured');
-  idVerifier ??= CognitoJwtVerifier.create({
-    userPoolId: process.env.COGNITO_USER_POOL_ID,
-    tokenUse:   'id',
-    clientId:   process.env.COGNITO_USER_POOL_CLIENT_ID,
-  });
+  idVerifier ??= CognitoJwtVerifier.create(bothPools('id'));
   const claims = await idVerifier.verify(String(idToken ?? ''));
   const email = String(claims.email ?? '').toLowerCase();
+  const cloud = fromLyrcloud(claims);
   // Mobile-number accounts carry a stand-in address that must never be mailed
-  return { sub: String(claims.sub), username: String(claims['cognito:username'] ?? ''), email: isPhoneLoginEmail(email) ? '' : email, phone: String(claims.phone_number ?? ''), name: String(claims.name ?? '') };
+  return { sub: cloud ? await lyrtripSubFor(claims) : String(claims.sub), pool: cloud ? 'lyrcloud' : 'lyr',
+    username: cloud ? '' : String(claims['cognito:username'] ?? ''), email: isPhoneLoginEmail(email) ? '' : email,
+    phone: String(claims.phone_number ?? ''), name: String(claims.name ?? '') };
 }
 
 // The booking's signed-in traveller, if any (checkout also works as a guest).
@@ -1991,6 +2027,7 @@ const WELCOME_NEW_ACCOUNT_MS = 7 * 86400 * 1000;
 async function sendWelcome(db, user) {
   const accounts = db.collection('accounts');
   if (!user.email) return { sent: false };   // mobile-number accounts have no address to mail
+  if (user.pool === 'lyrcloud') return { sent: false };   // Lyrcloud accounts aren't new to the Lyr apps
   let created = null;
   try {
     const u = await getCognitoClient().send(new AdminGetUserCommand({ UserPoolId: process.env.COGNITO_USER_POOL_ID, Username: user.username || user.email }));
