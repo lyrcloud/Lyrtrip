@@ -233,16 +233,22 @@ export default function ShippingTab({ user }: { user: { email?: string; name?: s
             <span>The parcel has no prohibited or dangerous items (e.g. lithium batteries shipped loose, flammable liquids, weapons, cash, illegal goods), and the details above are true.</span>
           </label>
           <p className="text-xs text-gray-500">After payment you get the label to print and a tracking link by email. Hand the parcel to the courier or book a pickup.</p>
-          <button onClick={() => pay()} disabled={loading !== null}
-            className="w-full py-3 rounded-xl bg-btn text-white font-semibold hover:bg-btn-hover disabled:opacity-60">
-            {loading === 'pay' ? 'Opening checkout…' : `Pay $${(amountDue ?? chosen.price).toFixed(2)} →`}
-          </button>
+          {/* Lyrpay is the Lyr apps' default way to pay; a card is the alternative */}
           {LYRPAY_ENABLED && (
-            <button onClick={() => pay('lyrpay')} disabled={loading !== null}
-              className="w-full py-3 rounded-xl border border-gray-300 text-gray-800 font-semibold hover:bg-gray-50 disabled:opacity-60">
-              Pay with Lyrpay balance
-            </button>
+            <>
+              <button onClick={() => pay('lyrpay')} disabled={loading !== null}
+                className="w-full py-3 rounded-xl text-white font-semibold shadow-lg disabled:opacity-60 bg-gradient-to-r from-violet-500 via-indigo-500 to-cyan-500 hover:brightness-110 transition">
+                Pay ${(amountDue ?? chosen.price).toFixed(2)} with Lyrpay →
+              </button>
+              <p className="text-xs text-gray-500 text-center -mt-1">Your Lyr account works on Lyrpay: no new sign-up. Top up by card there if your balance is short.</p>
+            </>
           )}
+          <button onClick={() => pay()} disabled={loading !== null}
+            className={LYRPAY_ENABLED
+              ? 'w-full py-3 rounded-xl border border-gray-300 text-gray-800 font-semibold hover:bg-gray-50 disabled:opacity-60'
+              : 'w-full py-3 rounded-xl bg-btn text-white font-semibold hover:bg-btn-hover disabled:opacity-60'}>
+            {loading === 'pay' ? 'Opening checkout…' : LYRPAY_ENABLED ? 'Or pay by card' : `Pay $${(amountDue ?? chosen.price).toFixed(2)} →`}
+          </button>
         </div>
       )}
     </div>

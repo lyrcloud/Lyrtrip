@@ -3214,25 +3214,31 @@ export default function Home() {
                   <div className="bg-red-50 border border-red-200 rounded-lg p-3 mb-4 text-sm text-red-700">{hotelError}</div>
                 )}
 
+                {/* Lyrpay is the Lyr apps' default way to pay; a card is the alternative */}
+                {LYRPAY_ENABLED && total != null && (
+                  <>
+                    <button
+                      onClick={() => submitHotelRequest('lyrpay')}
+                      disabled={hotelSubmitting}
+                      className="w-full mb-2 py-3 rounded-xl text-white font-semibold shadow-lg disabled:opacity-60 bg-gradient-to-r from-violet-500 via-indigo-500 to-cyan-500 hover:brightness-110 transition"
+                    >
+                      {hotelSubmitting ? t('Checking price…') : `${t('Pay {amount}', { amount: original(extrasQuote?.listedTotal === total ? extrasQuote.amountDue : total) })} · Lyrpay →`}
+                    </button>
+                    <p className="text-xs text-gray-500 text-center mb-3">{t('Your Lyr account works on Lyrpay: no new sign-up.')}</p>
+                  </>
+                )}
                 <div className="flex gap-3">
                   <button onClick={close} className="flex-1 py-2.5 border border-gray-300 rounded-xl text-gray-700 font-medium hover:bg-gray-50 transition">Cancel</button>
                   <button
                     onClick={() => submitHotelRequest()}
                     disabled={hotelSubmitting}
-                    className="flex-1 py-2.5 bg-btn text-white rounded-xl font-semibold hover:bg-btn-hover disabled:bg-gray-300 transition"
+                    className={LYRPAY_ENABLED && total != null
+                      ? 'flex-1 py-2.5 border border-gray-300 rounded-xl text-gray-800 font-semibold hover:bg-gray-50 disabled:opacity-60 transition'
+                      : 'flex-1 py-2.5 bg-btn text-white rounded-xl font-semibold hover:bg-btn-hover disabled:bg-gray-300 transition'}
                   >
-                    {hotelSubmitting ? t('Checking price…') : total != null ? `${t('Pay {amount}', { amount: original(extrasQuote?.listedTotal === total ? extrasQuote.amountDue : total) })} →` : t('Continue')}
+                    {hotelSubmitting ? t('Checking price…') : LYRPAY_ENABLED && total != null ? t('Pay by card') : total != null ? `${t('Pay {amount}', { amount: original(extrasQuote?.listedTotal === total ? extrasQuote.amountDue : total) })} →` : t('Continue')}
                   </button>
                 </div>
-                {LYRPAY_ENABLED && total != null && (
-                  <button
-                    onClick={() => submitHotelRequest('lyrpay')}
-                    disabled={hotelSubmitting}
-                    className="w-full mt-3 py-2.5 border border-gray-300 rounded-xl text-gray-800 font-semibold hover:bg-gray-50 disabled:opacity-60 transition"
-                  >
-                    {t('Pay with Lyrpay balance')}
-                  </button>
-                )}
               </div>
             </div>
           );
