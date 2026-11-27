@@ -57,7 +57,7 @@ Resources:
   UserPool:
     Type: AWS::Cognito::UserPool
     # Cognito must be allowed to call the message function before the pool starts using it
-    DependsOn: MessageFunctionPermission
+    DependsOn: [MessageFunctionPermission, LinkFunctionPermission]
     Properties:
       UserPoolName: lyrtrip-users
       # Through SES rather than Cognito's own sender (50 a day, often in spam)
@@ -68,6 +68,8 @@ Resources:
       # Brands each code email for the app it came from; the template below is the fallback
       LambdaConfig:
         CustomMessage: !GetAtt MessageFunction.Arn
+        # One account per email across password and Google/Facebook sign-in
+        PreSignUp: !GetAtt LinkFunction.Arn
       AutoVerifiedAttributes:
         - email
       # Also used for forgot-password codes, so the wording stays generic.
@@ -204,6 +206,101 @@ Resources:
       Action: lambda:InvokeFunction
       Principal: cognito-idp.amazonaws.com
       # The pool's ARN would make a cycle (the pool refers to the function), so this is scoped to the account
+      SourceAccount: !Ref AWS::AccountId
+
+  LinkFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  # Separate from the role so it can name the pool (the pool refers to the function, the function to the role)
+  LinkFunctionPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: link-sign-ins
+      Roles: [!Ref LinkFunctionRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: [cognito-idp:ListUsers, cognito-idp:AdminLinkProviderForUser]
+            Resource: !GetAtt UserPool.Arn
+
+  LinkFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lyr-auth-link
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 5
+      MemorySize: 128
+      Role: !GetAtt LinkFunctionRole.Arn
+      Code:
+        ZipFile: |
+          # Keeps one Lyr account per email. A first Google/Facebook sign-in whose email already has a verified password
+          # account is linked to it (same sub, so the same balance and history). A new password sign-up for an email that
+          # already signs in through Google/Facebook is refused with a pointer to that button: Cognito can't link that way.
+          # If the lookup or the link fails, the sign-in goes ahead as before rather than being blocked.
+          import logging
+
+          import boto3
+
+          cognito = boto3.client("cognito-idp")
+          logger = logging.getLogger()
+          logger.setLevel(logging.INFO)
+
+
+          def attr(user, name):
+              return next((a["Value"] for a in user.get("Attributes", []) if a["Name"] == name), "")
+
+
+          def handler(event, context):
+              source = event.get("triggerSource")
+              email = ((event.get("request") or {}).get("userAttributes") or {}).get("email", "").strip()
+              if not email or source not in ("PreSignUp_ExternalProvider", "PreSignUp_SignUp"):
+                  return event
+              pool = event["userPoolId"]
+              try:
+                  safe = email.replace("\\", "").replace('"', "")
+                  users = cognito.list_users(UserPoolId=pool, Filter=f'email = "{safe}"')["Users"]
+              except Exception:
+                  logger.exception("%s: lookup failed", source)
+                  return event
+              if source == "PreSignUp_ExternalProvider":
+                  provider, _, provider_id = event.get("userName", "").partition("_")
+                  own = [u for u in users if u.get("UserStatus") != "EXTERNAL_PROVIDER" and attr(u, "email_verified") == "true"]
+                  if own and provider_id:
+                      try:
+                          cognito.admin_link_provider_for_user(
+                              UserPoolId=pool,
+                              DestinationUser={"ProviderName": "Cognito", "ProviderAttributeValue": own[0]["Username"]},
+                              SourceUser={"ProviderName": provider, "ProviderAttributeName": "Cognito_Subject",
+                                          "ProviderAttributeValue": provider_id},
+                          )
+                          logger.info("Linked a %s sign-in to account %s", provider, own[0]["Username"])
+                      except Exception:
+                          logger.exception("Linking a %s sign-in failed", provider)
+                  return event
+              external = [u for u in users if u.get("UserStatus") == "EXTERNAL_PROVIDER"]
+              if external:
+                  provider = external[0]["Username"].split("_")[0].capitalize()
+                  raise Exception(f"This email already signs in with {provider}. Use Continue with {provider} instead.")
+              return event
+
+  LinkFunctionPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref LinkFunction
+      Action: lambda:InvokeFunction
+      Principal: cognito-idp.amazonaws.com
       SourceAccount: !Ref AWS::AccountId
 
   UserPoolDomain:
