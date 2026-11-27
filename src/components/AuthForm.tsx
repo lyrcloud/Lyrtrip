@@ -553,6 +553,9 @@ export function AuthForm({ mode = 'signin' }: AuthFormProps) {
         </button>
       </form>
 
+      {activeMode !== 'signup' && (
+        <p className="text-center text-xs text-gray-500">{t('One login for every Lyr app: your Lyrpay, Lyrshop, Lyrcloud or Lyrsoft email and password work here too.')}</p>
+      )}
       <p className="text-center text-sm text-gray-600">
         {activeMode === 'signup' ? t('Already have an account?') : t("Don't have an account?")}{' '}
         <button

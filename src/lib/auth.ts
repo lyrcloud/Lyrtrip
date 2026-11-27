@@ -390,12 +390,15 @@ export async function signOut() {
 /**
  * Reset password for a user
  */
+// Email resets go through the Lyrcloud pool: its bridge also knows Lyr and Lyrshop accounts (bringing one over on a
+// reset), so one code arrives whichever Lyr app the email signed up on; signIn() then reaches the same account
+// through its Lyrcloud fallback. The Lyr pool answers "code sent" even for emails it doesn't have.
 export async function resetPassword(email: string) {
   try {
     await getClient().send(
       new ForgotPasswordCommand({
-        ClientId: getConfig().clientId,
-        Username: email,
+        ClientId: lyrcloudClientId,
+        Username: email.trim().toLowerCase(),
       })
     );
 
@@ -412,8 +415,8 @@ export async function confirmResetPassword(email: string, code: string, newPassw
   try {
     await getClient().send(
       new ConfirmForgotPasswordCommand({
-        ClientId: getConfig().clientId,
-        Username: email,
+        ClientId: lyrcloudClientId,
+        Username: email.trim().toLowerCase(),
         ConfirmationCode: code,
         Password: newPassword,
       })
