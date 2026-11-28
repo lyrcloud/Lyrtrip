@@ -367,6 +367,20 @@ function bothPools(tokenUse) {
 
 const fromLyrcloud = claims => String(claims.iss ?? '').endsWith(`/${LYRCLOUD_POOL_ID}`);
 
+// The Lyr account an email signed up with through Google (no password, found only by searching the email), or null.
+async function lyrGoogleAccountSub(email) {
+  if (!/^[^\s"\\]+@[^\s"\\]+$/.test(email)) return null;
+  const found = await getCognitoClient().send(new ListUsersCommand({ UserPoolId: process.env.COGNITO_USER_POOL_ID, Filter: `email = "${email}"`, Limit: 10 }));
+  for (const user of found.Users ?? []) {
+    const attrs = Object.fromEntries((user.Attributes ?? []).map(a => [a.Name, a.Value]));
+    let providers = [];
+    try { providers = JSON.parse(attrs.identities || '[]').map(i => i.providerName); } catch { /* not federated */ }
+    if (user.Enabled && user.UserStatus === 'EXTERNAL_PROVIDER' && providers.includes('Google') && attrs.sub
+      && String(attrs.email).toLowerCase() === email) return attrs.sub;
+  }
+  return null;
+}
+
 // The Lyrtrip account a Lyrcloud sign-in uses: the one it was linked to before; else the Lyr account with the same
 // VERIFIED email (looked up in the Lyr pool); else its own. A sign-in that already has Lyrtrip data keeps it.
 async function lyrtripSubFor(claims) {
@@ -386,6 +400,13 @@ async function lyrtripSubFor(claims) {
       if (attrs.sub && attrs.email_verified === 'true') { account = attrs.sub; linkedBy = 'email'; }
     } catch (err) {
       if (err.name !== 'UserNotFoundException') throw err;   // unsure: try again on the next sign-in
+    }
+    // Sign-in is email and password only now. Someone who used to sign in with Google has a Lyr account with no
+    // password that the lookup above can't find by email; they set a password through "Forgot password?" (the code
+    // goes to that inbox, Google had verified it), which makes this Lyrcloud sign-in. Keep their Lyrtrip data.
+    if (account === cloudSub) {
+      const googleSub = await lyrGoogleAccountSub(String(claims.email).toLowerCase());
+      if (googleSub) { account = googleSub; linkedBy = 'google-email'; }
     }
   }
   await identities.updateOne({ _id: `lyrcloud#${cloudSub}` },

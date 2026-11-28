@@ -12,10 +12,7 @@ import {
   resetPasswordWithPhone,
   sendPhoneCode,
   signIn,
-  signInWithFacebook,
   signInWithGoogle,
-  signInWithWeChat,
-  signInWithLyrshop,
   signUp,
   signUpWithPhone,
 } from '@/lib/auth';
@@ -56,7 +53,7 @@ export function AuthForm({ mode = 'signin' }: AuthFormProps) {
   const [newPassword, setNewPassword] = useState('');
   const [resendIn, setResendIn] = useState(0);
   const [loading, setLoading] = useState(false);
-  const [socialLoading, setSocialLoading] = useState<string | null>(null);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
@@ -94,19 +91,18 @@ export function AuthForm({ mode = 'signin' }: AuthFormProps) {
     setInfo(null);
   };
 
-  const handleSocial = async (provider: 'google' | 'facebook' | 'wechat' | 'lyrshop') => {
+  // Google is the one sign-in besides the Lyr account's email or mobile number and password.
+  const handleGoogle = async () => {
     setError(null);
-    setSocialLoading(provider);
+    setGoogleLoading(true);
     try {
-      if (provider === 'wechat') return signInWithWeChat();
-      if (provider === 'lyrshop') return signInWithLyrshop();
-      const { openedInTab } = await (provider === 'google' ? signInWithGoogle() : signInWithFacebook());
+      const { openedInTab } = await signInWithGoogle();
       // In the app the page stays put behind the Custom Tab; free the button
       // in case the user closes the tab without signing in.
-      if (openedInTab) setSocialLoading(null);
+      if (openedInTab) setGoogleLoading(false);
     } catch (err) {
       setError((err as Error).message || 'Unable to start sign-in.');
-      setSocialLoading(null);
+      setGoogleLoading(false);
     }
   };
 
@@ -392,32 +388,12 @@ export function AuthForm({ mode = 'signin' }: AuthFormProps) {
         </p>
       </div>
 
-      <div className="space-y-3">
-        <SocialButton
-          provider="google"
-          label={t('Continue with {provider}', { provider: 'Google' })}
-          onClick={() => handleSocial('google')}
-          disabled={socialLoading !== null}
-        />
-        <SocialButton
-          provider="facebook"
-          label={t('Continue with {provider}', { provider: 'Facebook' })}
-          onClick={() => handleSocial('facebook')}
-          disabled={socialLoading !== null}
-        />
-        <SocialButton
-          provider="wechat"
-          label={t('Continue with {provider}', { provider: 'WeChat' })}
-          onClick={() => handleSocial('wechat')}
-          disabled={socialLoading !== null}
-        />
-        <SocialButton
-          provider="lyrshop"
-          label={t('Continue with {provider}', { provider: 'Lyrshop' })}
-          onClick={() => handleSocial('lyrshop')}
-          disabled={socialLoading !== null}
-        />
-      </div>
+      <SocialButton
+        provider="google"
+        label={t('Continue with {provider}', { provider: 'Google' })}
+        onClick={handleGoogle}
+        disabled={googleLoading}
+      />
 
       <div className="relative">
         <div className="absolute inset-0 flex items-center">
