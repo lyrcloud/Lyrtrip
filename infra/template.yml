@@ -150,7 +150,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Ref FunctionName
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: search.handler
       CodeUri: lambda/
       MemorySize: 512
@@ -191,7 +191,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub '${FunctionName}-wechat-auth-challenge'
-      Runtime: nodejs22.x
+      Runtime: nodejs24.x
       Handler: auth-challenge.handler
       CodeUri: lambda/
       MemorySize: 128
