@@ -35,6 +35,10 @@ fi
 
 echo "1/5 rollback point"
 aws lambda publish-version --function-name $FUNCTION $R --description "before deploy of $(git rev-parse --short HEAD)" --query Version --output text
+# Keep the 10 newest rollback points; older ones are dropped (each names its commit, so the code stays in git)
+for v in $(aws lambda list-versions-by-function --function-name $FUNCTION $R --query 'Versions[?Version!=`$LATEST`].Version' --output text | tr '\t' '\n' | sort -n | head -n -10); do
+  aws lambda delete-function --function-name $FUNCTION --qualifier "$v" $R >/dev/null
+done
 
 echo "2/5 deploy API code from $(git rev-parse --short HEAD)"
 T=$(mktemp -d)
