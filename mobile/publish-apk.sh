@@ -5,8 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-BUCKET=s3://lyrtrip-website-hosting
-DISTRIBUTIONS="E2MAYSXZB0XTQ1 E2T1R9OO63W8NI"
+. ../infra/stack-values.sh   # BUCKET and DISTRIBUTIONS (lyrtrip-live stack in a new account)
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 JDK=/usr/lib/jvm/java-21-openjdk-amd64
 [ -d "$JDK" ] && export JAVA_HOME="$JDK" PATH="$JDK/bin:$PATH"

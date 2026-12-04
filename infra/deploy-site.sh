@@ -15,13 +15,11 @@
 # TRAVELPORT_* out) → API routes → build and publish the frontend.
 set -euo pipefail
 
-FUNCTION=lyrtrip-search
-API_ID=73j9469lxd
-BUCKET=s3://lyrtrip-website-hosting
-DISTRIBUTIONS="E2MAYSXZB0XTQ1 E2T1R9OO63W8NI"
 R="--region us-east-1"
 
 cd "$(git rev-parse --show-toplevel)"
+# FUNCTION, API_ID, BUCKET, DISTRIBUTIONS...: from the lyrtrip-live stack in a new account, the old values otherwise
+. infra/stack-values.sh
 [[ -z "$(git status --porcelain infra/lambda src)" ]] || { echo "Uncommitted changes in infra/lambda or src; commit first" >&2; exit 1; }
 node scripts/extract-i18n.mjs --check
 set -a; . ./.env.local; set +a
@@ -46,9 +44,17 @@ for f in search.mjs rewards.mjs lyrpay.mjs partner.mjs sso.mjs notify.mjs packag
 (cd "$T" && npm ci --omit=dev --silent && zip -qr "$T.zip" .)
 aws lambda update-function-code --function-name $FUNCTION $R --zip-file "fileb://$T.zip" --query LastUpdateStatus --output text
 aws lambda wait function-updated-v2 --function-name $FUNCTION $R
+if [[ "$LIVE_STACK" == 1 ]]; then
+  # The stack made the checkout function with placeholder code. (In the old account it was uploaded by hand.)
+  C=$(mktemp -d); git show HEAD:infra/lambda/stripe-checkout.mjs > "$C/stripe-checkout.mjs"
+  (cd "$C" && zip -q "$C.zip" stripe-checkout.mjs)
+  aws lambda update-function-code --function-name $CHECKOUT_FUNCTION $R --zip-file "fileb://$C.zip" --query LastUpdateStatus --output text
+  aws lambda wait function-updated-v2 --function-name $CHECKOUT_FUNCTION $R
+fi
 
 echo "3/5 settings (Duffel, Anthropic, Easyship, Uber Direct and Guest Rides in, TRAVELPORT_* out, existing keys kept)"
 ENV_FILE=$(mktemp); chmod 600 "$ENV_FILE"
+export PUBLIC_API_URL JOB_PROFILE_BUCKET_FROM_STACK
 aws lambda get-function-configuration --function-name $FUNCTION $R --query 'Environment.Variables' --output json |
   node -e '
     let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
@@ -78,7 +84,10 @@ aws lambda get-function-configuration --function-name $FUNCTION $R --query 'Envi
       // Pay with Lyrpay (lyrpay.mjs): the keys lyrpay.com/#admin > Lyr apps showed for lyrtrip
       for (const k of ["LYRPAY_SECRET_KEY", "LYRPAY_WEBHOOK_SECRET"]) if (process.env[k]) cur[k] = process.env[k];
       // Job profiles: photos and CVs in a private S3 bucket (created once by hand; see the commit notes)
-      if (process.env.JOB_PROFILE_BUCKET) cur.JOB_PROFILE_BUCKET = process.env.JOB_PROFILE_BUCKET;
+      if (process.env.JOB_PROFILE_BUCKET_FROM_STACK) cur.JOB_PROFILE_BUCKET = process.env.JOB_PROFILE_BUCKET_FROM_STACK;
+      else if (process.env.JOB_PROFILE_BUCKET) cur.JOB_PROFILE_BUCKET = process.env.JOB_PROFILE_BUCKET;
+      // Links in study-application emails point at this API
+      cur.PUBLIC_API_URL = process.env.PUBLIC_API_URL;
       // Car tab ride booking (Guest Rides): off unless RIDES_ENABLED=true; the base URL can point at the sandbox or a mock
       for (const k of ["RIDES_ENABLED", "UBER_GUEST_RIDES_BASE_URL", "UBER_GUEST_RIDES_TOKEN", "UBER_GUEST_RIDES_CLIENT_ID", "UBER_GUEST_RIDES_CLIENT_SECRET", "UBER_GUEST_RIDES_PRIVATE_KEY", "UBER_GUEST_RIDES_KEY_ID"]) if (process.env[k]) cur[k] = process.env[k];
       if (process.env.DUFFEL_STRIPE_SECRET_KEY) cur.DUFFEL_STRIPE_SECRET_KEY = process.env.DUFFEL_STRIPE_SECRET_KEY;
@@ -96,6 +105,9 @@ echo "4/5 admin permissions, API routes and CORS"
 # creates phone accounts there and texts codes through the Twilio account Lyrshop keeps in Secrets Manager;
 # Lyrbot reads the Gemini key the Lyr sites share (lyrsoft/gemini).
 [[ -n "${COGNITO_USER_POOL_ID:-}" ]] || { echo "Missing COGNITO_USER_POOL_ID in .env.local" >&2; exit 1; }
+if [[ "$LIVE_STACK" == 1 ]]; then
+  echo "role permissions and the 5-minute sweep come from the $LIVE_STACK_NAME stack"
+else
 POOL_ARN=$(aws cognito-idp describe-user-pool --user-pool-id "$COGNITO_USER_POOL_ID" $R --query UserPool.Arn --output text)
 ROLE_ARN=$(aws lambda get-function-configuration --function-name $FUNCTION $R --query Role --output text)
 aws iam put-role-policy --role-name "${ROLE_ARN##*/}" --policy-name lyrtrip-admin-cognito --policy-document "{
@@ -130,6 +142,8 @@ FUNCTION_ARN=$(aws lambda get-function-configuration --function-name $FUNCTION $
 aws lambda add-permission --function-name $FUNCTION $R --statement-id $RULE --action lambda:InvokeFunction \
   --principal events.amazonaws.com --source-arn "$RULE_ARN" >/dev/null 2>&1 || echo "schedule permission exists"
 aws events put-targets --rule $RULE $R --targets "Id=$FUNCTION,Arn=$FUNCTION_ARN" --query FailedEntryCount --output text
+fi
+FUNCTION_ARN=$(aws lambda get-function-configuration --function-name $FUNCTION $R --query FunctionArn --output text)
 # Employer replies to job applications: lyrtrip.com's MX is SES inbound (rule set lyrsoft-inbound). Its
 # lyrsoft-mailboxes rule stores every message in S3; lyrtrip-job-replies, right after it, invokes this
 # Lambda, which acts only on jobs-<code>@lyrtrip.com and reads the stored copy (AmazonS3ReadOnlyAccess).
@@ -156,9 +170,11 @@ for ROUTE in "POST /api/flight/{proxy+}" "POST /api/hotel/{proxy+}" "GET /api/to
 done
 # Tours send the Cognito access token, so preflight must allow GET and the authorization header.
 # localhost:3000 lets a local build of the site talk to this API.
+if [[ "$LIVE_STACK" != 1 ]]; then   # the stack sets the same CORS in a new account
 aws apigatewayv2 update-api --api-id $API_ID $R --cors-configuration \
   '{"AllowOrigins":["https://www.lyrtrip.com","https://lyrtrip.com","http://localhost:3000"],"AllowMethods":["GET","POST","OPTIONS"],"AllowHeaders":["authorization","content-type"],"MaxAge":86400}' \
   --query CorsConfiguration.AllowMethods --output text
+fi
 ROUTE_ID=$(aws apigatewayv2 get-routes --api-id $API_ID $R --query "Items[?RouteKey=='POST /api/travelport/{proxy+}'].RouteId" --output text)
 if [[ -n "$ROUTE_ID" && "$ROUTE_ID" != None ]]; then
   aws apigatewayv2 delete-route --api-id $API_ID $R --route-id "$ROUTE_ID" && echo "removed: POST /api/travelport/{proxy+}"

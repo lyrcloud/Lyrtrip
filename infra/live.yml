@@ -1,0 +1,452 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  www.lyrtrip.com in a new AWS account (stack lyrtrip-live): the search and checkout functions, their
+  HTTP API, the 5-minute sweep, the job-profiles bucket, the website bucket and both CloudFront
+  distributions. In the old account (479664683751) all of this was made by hand and isn't in any stack,
+  so don't deploy this there: it would make second copies.
+
+  The functions start with placeholder code and no settings. infra/deploy-site.sh owns their code,
+  their environment variables, the API routes beyond the two below, and the SES inbound rule. Run it
+  after the first deploy of this stack, and again after any stack update that replaces a function.
+
+Parameters:
+  LyrUserPoolId:
+    Type: String
+    Description: The shared Lyr pool (stack lyrtrip-cognito, output UserPoolId). The admin console manages it.
+  WwwDomain:
+    Type: String
+    Default: www.lyrtrip.com
+  ApexDomain:
+    Type: String
+    Default: lyrtrip.com
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: >-
+      ACM certificate in us-east-1 covering both domains. Leave blank for a first deploy without the
+      domains (the distributions then answer on their cloudfront.net names only).
+  WebsiteBucketName:
+    Type: String
+    Default: ''
+    Description: Blank gives lyrtrip-website-<account id>. The old lyrtrip-website-hosting name stays taken until the old bucket is deleted.
+  JobProfileBucketName:
+    Type: String
+    Default: ''
+    Description: Blank gives lyrtrip-job-profiles-<account id>, the same pattern as the old account.
+
+Conditions:
+  HasCertificate: !Not [!Equals [!Ref CertificateArn, '']]
+  DefaultWebsiteBucket: !Equals [!Ref WebsiteBucketName, '']
+  DefaultJobProfileBucket: !Equals [!Ref JobProfileBucketName, '']
+
+Resources:
+  # ── Role: the same permissions as lyrpay-backend-role had for Lyrtrip ──
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'lyrtrip-functions-${AWS::Region}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        # Reads inbound mail stored by Lyrsoft's mailboxes rule, and other public data
+        - arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
+        - arn:aws:iam::aws:policy/AmazonDynamoDBFullAccess
+      Policies:
+        - PolicyName: lyrtrip-admin-cognito
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cognito-idp:ListUsers
+                  - cognito-idp:AdminGetUser
+                  - cognito-idp:AdminCreateUser
+                  - cognito-idp:AdminSetUserPassword
+                  - cognito-idp:AdminUpdateUserAttributes
+                  - cognito-idp:AdminDeleteUser
+                  - cognito-idp:AdminEnableUser
+                  - cognito-idp:AdminDisableUser
+                Resource: !Sub 'arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${LyrUserPoolId}'
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:lyrshop/twilio-*'
+                  - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:lyrsoft/gemini-*'
+              - Effect: Allow
+                Action: [ses:SendEmail, ses:SendRawEmail]
+                Resource:
+                  - !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:identity/lyrtrip.com'
+                  - !Sub 'arn:aws:ses:${AWS::Region}:${AWS::AccountId}:configuration-set/*'
+        - PolicyName: lyrtrip-job-profiles-s3
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub '${JobProfileBucket.Arn}/*'
+
+  # ── Functions (placeholder code: deploy-site.sh uploads the real code and settings) ──
+  SearchFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lyrtrip-search
+      Runtime: nodejs24.x
+      Handler: search.handler
+      MemorySize: 512
+      Timeout: 120
+      Role: !GetAtt FunctionRole.Arn
+      Code:
+        ZipFile: |
+          exports.handler = async () => ({ statusCode: 503, body: 'Not deployed yet: run infra/deploy-site.sh' });
+
+  SearchFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !Ref SearchFunction
+      AuthType: NONE
+
+  # CloudFront sends /api/search to the function URL directly
+  SearchFunctionUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SearchFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  SearchFunctionUrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SearchFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  CheckoutFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: lyrtrip-stripe-checkout
+      Runtime: nodejs24.x
+      Handler: stripe-checkout.handler
+      MemorySize: 128
+      Timeout: 15
+      Role: !GetAtt FunctionRole.Arn
+      Code:
+        ZipFile: |
+          exports.handler = async () => ({ statusCode: 503, body: 'Not deployed yet: run infra/deploy-site.sh' });
+
+  CheckoutFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !Ref CheckoutFunction
+      AuthType: NONE
+      Cors:
+        AllowOrigins: [!Sub 'https://${WwwDomain}', !Sub 'https://${ApexDomain}']
+        AllowMethods: ['*']
+        AllowHeaders: [content-type]
+        MaxAge: 86400
+
+  CheckoutFunctionUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CheckoutFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  CheckoutFunctionUrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CheckoutFunction
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+  # ── HTTP API (deploy-site.sh adds the other /api routes to the search integration) ──
+  Api:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: lyrtrip-api
+      ProtocolType: HTTP
+      CorsConfiguration:
+        AllowOrigins: [!Sub 'https://${WwwDomain}', !Sub 'https://${ApexDomain}', 'http://localhost:3000']
+        AllowMethods: [GET, POST, OPTIONS]
+        AllowHeaders: [authorization, content-type]
+        MaxAge: 86400
+
+  SearchIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt SearchFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 30000
+
+  CheckoutIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt CheckoutFunction.Arn
+      PayloadFormatVersion: '2.0'
+      TimeoutInMillis: 29000
+
+  # deploy-site.sh finds the search integration through this route
+  SearchRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: POST /api/search
+      Target: !Sub 'integrations/${SearchIntegration}'
+
+  CheckoutRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: POST /
+      Target: !Sub 'integrations/${CheckoutIntegration}'
+
+  ApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref Api
+      StageName: $default
+      AutoDeploy: true
+
+  SearchApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SearchFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*'
+
+  CheckoutApiPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CheckoutFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*'
+
+  # ── Every 5 minutes: shipment and courier tracking emails (and the ride sweep) ──
+  SweepRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: lyrtrip-search-sweep
+      ScheduleExpression: rate(5 minutes)
+      Targets:
+        - Id: lyrtrip-search
+          Arn: !GetAtt SearchFunction.Arn
+
+  SweepPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SearchFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt SweepRule.Arn
+
+  # ── Job profiles: photos and CVs, private ──
+  JobProfileBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !If [DefaultJobProfileBucket, !Sub 'lyrtrip-job-profiles-${AWS::AccountId}', !Ref JobProfileBucketName]
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ['*']
+            AllowedMethods: [POST, GET]
+            AllowedOrigins: [!Sub 'https://${WwwDomain}', !Sub 'https://${ApexDomain}', 'http://localhost:3000']
+            MaxAge: 3600
+
+  # ── Website: a public S3 website, as in the old account (CloudFront reads it over http) ──
+  WebsiteBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !If [DefaultWebsiteBucket, !Sub 'lyrtrip-website-${AWS::AccountId}', !Ref WebsiteBucketName]
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: error.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: false
+        RestrictPublicBuckets: false
+
+  WebsiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebsiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: PublicRead
+            Effect: Allow
+            Principal: '*'
+            Action: s3:GetObject
+            Resource: !Sub '${WebsiteBucket.Arn}/*'
+
+  # /about -> /about.html, /blog/ -> /blog/index.html; /api/* untouched
+  UrlRewriteFunction:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: lyrtrip-url-rewrite
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Static export paths to their .html files
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+          var request = event.request;
+          var uri = request.uri;
+          if (uri.indexOf('/api/') === 0) { return request; }
+          var lastChar = uri.charAt(uri.length - 1);
+          if (lastChar === '/') { request.uri = uri + 'index.html'; }
+          else if (uri.indexOf('.') === -1) { request.uri = uri + '.html'; }
+          return request;
+        }
+
+  WwwDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Ref WwwDomain
+        Enabled: true
+        HttpVersion: http2
+        PriceClass: PriceClass_All
+        DefaultRootObject: index.html
+        Aliases: !If [HasCertificate, [!Ref WwwDomain], !Ref AWS::NoValue]
+        ViewerCertificate: !If
+          - HasCertificate
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: lyrtrip-s3
+            DomainName: !Sub '${WebsiteBucket}.s3-website-${AWS::Region}.amazonaws.com'
+            CustomOriginConfig:
+              OriginProtocolPolicy: http-only
+          - Id: lyrtrip-search-lambda
+            DomainName: !Select [2, !Split ['/', !GetAtt SearchFunctionUrl.FunctionUrl]]
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+        DefaultCacheBehavior:
+          TargetOriginId: lyrtrip-s3
+          ViewerProtocolPolicy: allow-all
+          AllowedMethods: [GET, HEAD]
+          Compress: true
+          MinTTL: 0
+          DefaultTTL: 86400
+          MaxTTL: 31536000
+          ForwardedValues:
+            QueryString: false
+            Cookies: { Forward: none }
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt UrlRewriteFunction.FunctionMetadata.FunctionARN
+        CacheBehaviors:
+          - PathPattern: /api/search
+            TargetOriginId: lyrtrip-search-lambda
+            ViewerProtocolPolicy: redirect-to-https
+            AllowedMethods: [GET, HEAD, OPTIONS]
+            MinTTL: 0
+            DefaultTTL: 0
+            MaxTTL: 0
+            ForwardedValues:
+              QueryString: false
+              Cookies: { Forward: none }
+              Headers: [content-type]
+        CustomErrorResponses:
+          - ErrorCode: 404
+            ResponseCode: 404
+            ResponsePagePath: /404.html
+            ErrorCachingMinTTL: 10
+
+  ApexDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Comment: !Ref ApexDomain
+        Enabled: true
+        HttpVersion: http2
+        PriceClass: PriceClass_All
+        DefaultRootObject: index.html
+        Aliases: !If [HasCertificate, [!Ref ApexDomain], !Ref AWS::NoValue]
+        ViewerCertificate: !If
+          - HasCertificate
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: lyrtrip-s3
+            DomainName: !Sub '${WebsiteBucket}.s3-website-${AWS::Region}.amazonaws.com'
+            CustomOriginConfig:
+              OriginProtocolPolicy: http-only
+        DefaultCacheBehavior:
+          TargetOriginId: lyrtrip-s3
+          ViewerProtocolPolicy: allow-all
+          AllowedMethods: [GET, HEAD]
+          Compress: true
+          MinTTL: 0
+          DefaultTTL: 86400
+          MaxTTL: 31536000
+          ForwardedValues:
+            QueryString: false
+            Cookies: { Forward: none }
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt UrlRewriteFunction.FunctionMetadata.FunctionARN
+        CustomErrorResponses:
+          - ErrorCode: 404
+            ResponseCode: 404
+            ResponsePagePath: /404.html
+            ErrorCachingMinTTL: 10
+
+Outputs:
+  SearchFunctionName:
+    Value: !Ref SearchFunction
+  CheckoutFunctionName:
+    Value: !Ref CheckoutFunction
+  RoleName:
+    Value: !Ref FunctionRole
+  ApiId:
+    Value: !Ref Api
+  ApiUrl:
+    Description: NEXT_PUBLIC_SEARCH_LAMBDA_URL, NEXT_PUBLIC_STRIPE_LAMBDA_URL and NEXT_PUBLIC_UBER_LAMBDA_URL; also PUBLIC_API_URL
+    Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com'
+  SearchFunctionUrl:
+    Value: !GetAtt SearchFunctionUrl.FunctionUrl
+  CheckoutFunctionUrl:
+    Value: !GetAtt CheckoutFunctionUrl.FunctionUrl
+  WebsiteBucket:
+    Value: !Ref WebsiteBucket
+  JobProfileBucket:
+    Value: !Ref JobProfileBucket
+  DistributionIds:
+    Description: Space-separated, for invalidations
+    Value: !Sub '${WwwDistribution} ${ApexDistribution}'
+  WwwDistributionDomain:
+    Value: !GetAtt WwwDistribution.DomainName
+  ApexDistributionDomain:
+    Value: !GetAtt ApexDistribution.DomainName
