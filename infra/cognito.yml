@@ -44,8 +44,16 @@ Parameters:
   EmailFrom:
     Type: String
     Default: Lyr Account <no-reply@lyrcloud.com>
+  CreatePartnerClients:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      true only in a new account. In the old account the lyrshop-web and lyr-account-bridge clients
+      were made by hand, so turning this on there would create second copies.
 
 Conditions:
+  PartnerClients: !Equals [!Ref CreatePartnerClients, 'true']
   HasGoogle:
     Fn::Not:
       - Fn::Equals: [!Ref GoogleClientId, ""]
@@ -385,6 +393,33 @@ Resources:
       PreventUserExistenceErrors: ENABLED
       EnableTokenRevocation: true
 
+  # Lyrshop signs people in from its own Lambda with a password (no Hosted UI).
+  LyrshopClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: PartnerClients
+    Properties:
+      ClientName: lyrshop-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      ReadAttributes: [email, email_verified, name]
+      RefreshTokenValidity: 30
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+
+  # The Lyrcloud sign-in bridge checks Lyr passwords with admin calls.
+  AccountBridgeClient:
+    Type: AWS::Cognito::UserPoolClient
+    Condition: PartnerClients
+    Properties:
+      ClientName: lyr-account-bridge
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_ADMIN_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      RefreshTokenValidity: 30
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+
 Outputs:
   UserPoolId:
     Value: !Ref UserPool
@@ -394,3 +429,9 @@ Outputs:
     Value: !Ref UserPoolClient
   HostedUiDomain:
     Value: !Sub '${DomainPrefix}.auth.${AWS::Region}.amazoncognito.com'
+  LyrshopClientId:
+    Condition: PartnerClients
+    Value: !Ref LyrshopClient
+  AccountBridgeClientId:
+    Condition: PartnerClients
+    Value: !Ref AccountBridgeClient
