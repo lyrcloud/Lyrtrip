@@ -71,6 +71,8 @@ export default function RootLayout({
             <Lyrbot />
           </AuthProvider>
         </LocaleProvider>
+        {/* "Contact us" form: messages go on the Lyrtrip leads sheet in Lyrsoft Work (lyrsoft.com/lyr-leads.js, Lyrsoft repo). */}
+        <script src="https://lyrsoft.com/lyr-leads.js" data-product="lyrtrip" data-offset="var(--bottom-bar-h)" data-left="var(--rail-w)" defer />
       </body>
     </html>
   );
