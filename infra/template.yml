@@ -32,7 +32,7 @@ Parameters:
     Description: MongoDB Atlas connection string for the Lambda API.
   MongoDbName:
     Type: String
-    Default: lyrtrip
+    Default: lyrtrip_test # where the live data is; the "lyrtrip" database is empty
     Description: MongoDB database name.
   CognitoUserPoolId:
     Type: String
