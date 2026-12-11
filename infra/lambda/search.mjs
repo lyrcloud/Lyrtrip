@@ -381,6 +381,18 @@ async function lyrGoogleAccountSub(email) {
   return null;
 }
 
+// The Lyrtrip account a Lyr sign-in uses. Accounts moved to a new user pool got new subs; their data stays under
+// the old one, which identities records as lyr#<new sub> (written by the move). Every other sub is its own account.
+const lyrAccounts = new Map();
+async function lyrAccountFor(sub) {
+  sub = String(sub);
+  if (!lyrAccounts.has(sub)) {
+    const moved = await (await getDb()).collection('identities').findOne({ _id: `lyr#${sub}` }, { projection: { account: 1 } });
+    lyrAccounts.set(sub, moved?.account ?? sub);
+  }
+  return lyrAccounts.get(sub);
+}
+
 // The Lyrtrip account a Lyrcloud sign-in uses: the one it was linked to before; else the Lyr account with the same
 // VERIFIED email (looked up in the Lyr pool); else its own. A sign-in that already has Lyrtrip data keeps it.
 async function lyrtripSubFor(claims) {
@@ -428,7 +440,8 @@ async function getAuthenticatedUser(event) {
   const token = authorization.startsWith('Bearer ') ? authorization.slice('Bearer '.length) : '';
   if (!token) return null;
   const claims = await getVerifier().verify(token);
-  return fromLyrcloud(claims) ? { ...claims, sub: await lyrtripSubFor(claims), lyrcloudSub: claims.sub } : claims;
+  return fromLyrcloud(claims) ? { ...claims, sub: await lyrtripSubFor(claims), lyrcloudSub: claims.sub }
+    : { ...claims, sub: await lyrAccountFor(claims.sub), lyrSub: claims.sub };
 }
 
 const json = (statusCode, body) => ({
@@ -1963,7 +1976,7 @@ async function requireUser(idToken) {
   const email = String(claims.email ?? '').toLowerCase();
   const cloud = fromLyrcloud(claims);
   // Mobile-number accounts carry a stand-in address that must never be mailed
-  return { sub: cloud ? await lyrtripSubFor(claims) : String(claims.sub), pool: cloud ? 'lyrcloud' : 'lyr',
+  return { sub: cloud ? await lyrtripSubFor(claims) : await lyrAccountFor(claims.sub), pool: cloud ? 'lyrcloud' : 'lyr',
     username: cloud ? '' : String(claims['cognito:username'] ?? ''), email: isPhoneLoginEmail(email) ? '' : email,
     phone: String(claims.phone_number ?? ''), name: String(claims.name ?? '') };
 }
