@@ -1883,7 +1883,8 @@ async function handleFlightWebhook(event) {
     return json(401, { error: 'Bad signature' });
   }
   const evt = JSON.parse(raw);
-  if (!['order.airline_initiated_change_detected', 'order.updated'].includes(evt.type)) return json(200, { ignored: evt.type });
+  // Duffel renamed order.updated to air.order.changed; both mean the order changed, so both are handled alike
+  if (!['order.airline_initiated_change_detected', 'air.order.changed', 'order.updated'].includes(evt.type)) return json(200, { ignored: evt.type });
   const obj = evt.data?.object ?? {};
   const duffelOrderId = obj.order_id ?? obj.id;
   const db = await getDb();

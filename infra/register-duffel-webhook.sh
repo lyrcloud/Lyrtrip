@@ -11,7 +11,7 @@ grep -q '^DUFFEL_WEBHOOK_SECRET=' .env.local && { echo "DUFFEL_WEBHOOK_SECRET is
 
 curl -s -X POST https://api.duffel.com/air/webhooks \
   -H "Authorization: Bearer $DUFFEL_API_KEY" -H "Duffel-Version: v2" -H "Content-Type: application/json" \
-  -d '{"data":{"url":"'"$PUBLIC_API_URL"'/api/flight/webhook","events":["order.airline_initiated_change_detected","order.updated"]}}' |
+  -d '{"data":{"url":"'"$PUBLIC_API_URL"'/api/flight/webhook","events":["order.airline_initiated_change_detected","air.order.changed"]}}' |
   node -e '
     let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
       const r = JSON.parse(s);
