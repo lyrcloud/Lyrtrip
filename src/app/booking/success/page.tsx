@@ -133,7 +133,10 @@ interface DeliveryReceipt {
   credits?: BookingCredits | null;
   currency: string;
   courier: { name: string | null; phone: string | null; vehicle: string | null; rating: number | null; photo: string | null } | null;
+  pickupEta?: string | null;
   dropoffEta: string | null;
+  supportId?: string | null;
+  cancelable?: boolean;
   message: string | null;
 }
 
@@ -197,7 +200,8 @@ export default function BookingSuccessPage() {
   const [hotelReceipt, setHotelReceipt]     = useState<HotelReceipt | null>(null);
   const [shipment, setShipment]             = useState<ShipmentReceipt | null>(null);
   const [delivery, setDelivery]             = useState<DeliveryReceipt | null>(null);
-  const [ride, setRide]                     = useState<RideReceipt | null>(null);
+  const [deliveryCancel, setDeliveryCancel] = useState<'idle' | 'busy' | string>('idle');
+  const [ride, setRide]                    = useState<RideReceipt | null>(null);
   const [rideCancel, setRideCancel]         = useState<'idle' | 'busy' | string>('idle');
   const [giftCard, setGiftCard]             = useState<{ code: string; amount: number; recipient_email: string | null } | null>(null);
 
@@ -474,6 +478,19 @@ export default function BookingSuccessPage() {
     const live = d.status === 'active';
     const badge = d.status === 'delivered' ? 'bg-emerald-100 text-emerald-800' : live ? 'bg-sky-100 text-sky-800'
       : d.status === 'returned' ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-700';
+    const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const cancel = async () => {
+      if (!confirm('Cancel this delivery? Your payment will be refunded in full.')) return;
+      setDeliveryCancel('busy');
+      const sessionId = checkoutIdFrom(new URLSearchParams(window.location.search));
+      const res = await fetch(`${(process.env.NEXT_PUBLIC_SEARCH_LAMBDA_URL ?? '').replace(/\/$/, '')}/api/delivery/cancel`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId }),
+      }).catch(() => null);
+      const data = res ? await res.json().catch(() => null) : null;
+      if (data?.success) { setDelivery(data as DeliveryReceipt); setDeliveryCancel('idle'); }
+      else setDeliveryCancel(data?.error ?? 'Could not cancel. Please try again.');
+    };
+    const cancelError = deliveryCancel !== 'idle' && deliveryCancel !== 'busy' ? deliveryCancel : null;
     return (
       <div className="flex-1 bg-gray-50 py-10 px-4">
         <NotificationSettings compact className="max-w-2xl mx-auto mb-4" />
@@ -482,7 +499,8 @@ export default function BookingSuccessPage() {
             <div>
               <p className="text-xs uppercase tracking-widest text-gray-500">Lyrtrip courier</p>
               <h1 className="text-2xl font-bold text-gray-900">🛵 {d.item.description}</h1>
-              {d.dropoffEta && live && <p className="text-sm text-gray-600">Arriving around {new Date(d.dropoffEta).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>}
+              {d.pickupEta && live && ['pending', 'pickup'].includes(d.uberStatus ?? '') && <p className="text-sm text-gray-600">Pickup around {time(d.pickupEta)}</p>}
+              {d.dropoffEta && live && <p className="text-sm text-gray-600">Arriving around {time(d.dropoffEta)}</p>}
             </div>
             <span className={`px-3 py-1 rounded-full text-sm font-semibold ${badge}`}>{COURIER_STEP[d.uberStatus ?? ''] ?? d.status.replace('_', ' ')}</span>
           </div>
@@ -511,8 +529,16 @@ export default function BookingSuccessPage() {
               {d.credits && <CreditRows c={d.credits} money={money} />}
             </tbody></table>
             <p className="text-xs text-gray-400 mt-2">Order {d.orderId}</p>
+            {d.supportId && <p className="text-xs text-gray-400">Courier support ID {d.supportId}</p>}
           </div>
-          <div className="px-8 py-5 bg-gray-50 flex gap-3">
+          {cancelError && <p className="px-8 pb-4 text-sm text-red-700">{cancelError}</p>}
+          <div className="px-8 py-5 bg-gray-50 flex flex-wrap gap-3">
+            {(d.cancelable || cancelError) && d.status !== 'refunded' && (
+              <button onClick={cancel} disabled={deliveryCancel === 'busy'}
+                className="px-4 py-2 rounded-xl border border-red-300 text-sm font-medium text-red-700 bg-white disabled:opacity-60">
+                {deliveryCancel === 'busy' ? 'Cancelling…' : 'Cancel delivery'}
+              </button>
+            )}
             <Link href="/?tab=dash" className="px-4 py-2 rounded-xl border border-gray-300 text-sm font-medium text-gray-700 bg-white">Send another</Link>
             <Link href="/dashboard" className="px-4 py-2 rounded-xl bg-btn text-white text-sm font-semibold">Dashboard</Link>
           </div>

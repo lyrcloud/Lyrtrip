@@ -445,6 +445,27 @@ export async function earnRewards(db, coll, _id, label) {
   return awarded;
 }
 
+// Undoes a booking cancelled after its rewards were paid out, once: takes back the points earned and
+// returns the coupon, gift card and points it used.
+export async function reverseRewards(db, coll, _id, why) {
+  if (await releaseCredits(db, coll, _id, why)) return true;  // nothing had been earned yet
+  const booking = doc(await coll.findOneAndUpdate(
+    { _id, 'credits.earned': true, 'credits.released': { $ne: true } },
+    { $set: { 'credits.released': true, 'credits.releasedAt': nowIso() } },
+    { returnDocument: 'after' },
+  ));
+  if (!booking) return false;
+  const c = booking.credits;
+  for (const { sub, points } of c.awarded ?? []) {
+    const deltas = sub === c.sub
+      ? { bookings_paid: -1, spent_cents: -Math.max(0, cents(c.total) - c.couponCents - c.points) }
+      : { referral_orders: -1, referral_points: -points };
+    await creditAccount(db, sub, -points, deltas, `Points removed: ${why}`);
+  }
+  await giveBack(db, c, why);
+  return true;
+}
+
 // ── The rewards page ─────────────────────────────────────────────────────────
 
 export async function myGiftCards(db, account) {

@@ -40,7 +40,7 @@ done
 
 echo "2/5 deploy API code from $(git rev-parse --short HEAD)"
 T=$(mktemp -d)
-for f in search.mjs rewards.mjs lyrpay.mjs partner.mjs sso.mjs notify.mjs package.json package-lock.json i18n-strings.json; do git show "HEAD:infra/lambda/$f" > "$T/$f"; done
+for f in search.mjs rewards.mjs lyrpay.mjs partner.mjs courier.mjs sso.mjs notify.mjs package.json package-lock.json i18n-strings.json; do git show "HEAD:infra/lambda/$f" > "$T/$f"; done
 (cd "$T" && npm ci --omit=dev --silent && zip -qr "$T.zip" .)
 aws lambda update-function-code --function-name $FUNCTION $R --zip-file "fileb://$T.zip" --query LastUpdateStatus --output text
 aws lambda wait function-updated-v2 --function-name $FUNCTION $R

@@ -9,6 +9,7 @@ import { parsePhoneNumberFromString } from 'libphonenumber-js/max';
 import * as rw from './rewards.mjs';
 import * as lyrpay from './lyrpay.mjs';
 import { handlePartner, isPartnerRoute } from './partner.mjs';
+import { canCancel, cancelDelivery, prohibitedItem } from './courier.mjs';
 import { STATE_PATTERN, handoffKey, issueHandoff, readHandoff } from './sso.mjs';
 import { notifyCustomer, pushConfig, removePushSubscription, savePushSubscription, twilioAccount } from './notify.mjs';
 import {
@@ -5158,6 +5159,8 @@ function cleanDeliveryStop(p, side) {
 function cleanDeliveryItem(i) {
   const description = String(i?.description ?? '').trim().slice(0, 100);
   if (description.length < 2) return "Describe what the courier is carrying";
+  const banned = prohibitedItem(i?.description);
+  if (banned) return `Couriers can't carry ${banned}. If your item is something else, please describe it differently.`;
   const size = DELIVERY_SIZES.has(i?.size) ? i.size : 'small';
   const value = Number(i?.value ?? 0);
   if (!(value >= 0 && value <= 1000)) return 'The item value must be $0 to $1,000';
@@ -5236,13 +5239,18 @@ const doordashAddress = stop => {
   return [...a.street_address, a.city, [a.state, a.zip_code].filter(Boolean).join(' '), a.country].filter(Boolean).join(', ');
 };
 
+const doordashComponents = stop => {
+  const a = JSON.parse(stop.address);
+  return { street_address: a.street_address[0], subpremise: a.street_address[1] || undefined, city: a.city, state: a.state, zip_code: a.zip_code, country: a.country };
+};
+
 const minutesUntil = iso => (iso ? Math.max(0, Math.round((new Date(iso).getTime() - Date.now()) / 60_000)) : null);
 
 const doordashBody = (externalId, pickup, dropoff, item, leaveAtDoor) => ({
   external_delivery_id: externalId,
   pickup_address: doordashAddress(pickup), pickup_business_name: pickup.name, pickup_phone_number: pickup.phone,
   pickup_instructions: pickup.notes || undefined,
-  dropoff_address: doordashAddress(dropoff), dropoff_contact_given_name: dropoff.name, dropoff_phone_number: dropoff.phone,
+  dropoff_address: doordashAddress(dropoff), dropoff_address_components: doordashComponents(dropoff), dropoff_contact_given_name: dropoff.name, dropoff_phone_number: dropoff.phone,
   dropoff_instructions: dropoff.notes || undefined,
   order_value: item.valueCents,
   items: [{ name: item.description, quantity: 1 }],
@@ -5316,7 +5324,10 @@ function deliveryReceipt(b) {
     credits:      publicCredits(b.credits),
     currency:     b.currency,
     courier:      b.courier ?? null,
+    pickupEta:    b.pickupEta ?? null,
     dropoffEta:   b.dropoffEta ?? null,
+    supportId:    b.supportReference ?? null,  // the courier company's own reference, for support calls
+    cancelable:   canCancel(b),
     message:      b.customerMessage ?? null,
   };
 }
@@ -5414,7 +5425,9 @@ function deliveryResult(provider, d) {
       providerStatus: d.delivery_status,
       status: DELIVERY_STATE[step],
       trackingUrl: d.tracking_url ?? null,
+      pickupEta: d.pickup_time_actual ?? d.pickup_time_estimated ?? null,
       dropoffEta: d.dropoff_time_estimated ?? null,
+      supportReference: d.support_reference != null ? String(d.support_reference) : null,
       courier: d.dasher_name ? { name: d.dasher_name, phone: d.dasher_dropoff_phone_number ?? null, vehicle: [d.dasher_vehicle_make, d.dasher_vehicle_model].filter(Boolean).join(' ') || null, rating: null, photo: null } : null,
       providerFeeCents: d.fee ?? null,
     };
@@ -5443,11 +5456,32 @@ async function refreshDelivery(coll, b) {
   if (!deliveryId || b.status !== 'active') return b;
   try {
     const set = { ...deliveryResult(provider, await fetchCourierDelivery(provider, deliveryId, 8000)), updatedAt: new Date().toISOString() };
-    await coll.updateOne({ _id: b._id }, { $set: set });
-    return { ...b, ...set };
+    // Only while still active, so a refresh that overlaps a cancellation can't undo its refunded status
+    const r = await coll.updateOne({ _id: b._id, status: 'active' }, { $set: set });
+    return r.matchedCount ? { ...b, ...set } : (await coll.findOne({ _id: b._id })) ?? b;
   } catch {
     return b;
   }
+}
+
+async function handleDeliveryCancel(event) {
+  const body = typeof event.body === 'string' ? JSON.parse(event.body || '{}') : (event.body ?? {});
+  const stripe = mainStripe();
+  if (!stripe) return json(500, { error: 'Payments are not configured' });
+  return cancelDelivery({
+    json, db: await getDb(), stripe, sessionId: body.sessionId, deliveryResult, receipt: deliveryReceipt, rewards: rw,
+    fetchDelivery: id => fetchCourierDelivery('doordash', id, 8000),
+    cancelWithCourier: id => doordashFetch(`/deliveries/${encodeURIComponent(id)}/cancel`, { method: 'PUT', timeoutMs: 12_000 }),
+    notify: b => {
+      const url = `${SITE_URL}/booking/success?session_id=${b.stripeSessionId}&type=delivery`;
+      return sendEmail({
+        to: b.email, notify: { phone: b.pickup.phone, sub: b.userSub, url },
+        subject: `Cancelled and refunded: ${b.item.description}`,
+        html: hotelEmailHtml('Your courier delivery was cancelled', [['Item', b.item.description], ['Refund', paidLabel(b)], ['Update', b.customerMessage]], { url, label: 'View your delivery' }),
+        text: `${b.customerMessage} Details: ${url}`,
+      });
+    },
+  });
 }
 
 async function handleDeliveryConfirm(event) {
@@ -10196,6 +10230,7 @@ async function routeRequest(event) {
     if (path.endsWith('/api/delivery/quote')         && method === 'POST')         return handleDeliveryQuote(event);
     if (path.endsWith('/api/delivery/checkout')      && method === 'POST')         return handleDeliveryCheckout(event);
     if (path.endsWith('/api/delivery/confirm')       && method === 'POST')         return handleDeliveryConfirm(event);
+    if (path.endsWith('/api/delivery/cancel')        && method === 'POST')         return handleDeliveryCancel(event);
     if (path.endsWith('/api/jobs')                   && method === 'POST')         return handleJobs(event);
     if (path.endsWith('/api/study')                  && method === 'POST')         return handleStudy(event);
     if (path.endsWith('/api/study/doc')              && method === 'GET')          return handleStudyDoc(event);
