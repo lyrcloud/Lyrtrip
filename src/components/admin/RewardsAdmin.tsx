@@ -1233,7 +1233,7 @@ export function EventTicketsPanel({ call }: { call: Call }) {
                   <p className="text-gray-700">{r.ticketType}{r.quantity > 1 ? (r.seatTogether ? ' · seats together' : ' · seats can be apart') : ''}{r.maxPerTicket ? ` · up to ${usd(r.maxPerTicket)} each` : ''}</p>
                   {r.eventDate && <p className="text-gray-700">Date / session: {r.eventDate}</p>}
                   <p className="text-xs font-semibold uppercase text-gray-500 pt-2">Attendees</p>
-                  {r.attendees.map((a, i) => <p key={i} className="text-gray-700">{i + 1}. {a.fullName} · born {a.dateOfBirth} · {a.nationality} · {a.idType} {a.idNumber}</p>)}
+                  {r.attendees.map((a, i) => <p key={i} className="text-gray-700">{i + 1}. {!a.idNumber ? 'ID details come when they pay' : <>{a.fullName} · born {a.dateOfBirth} · {a.nationality} · {a.idType} {a.idNumber}</>}</p>)}
                   {r.accessibility && <p className="text-gray-700">Accessibility: {r.accessibility}</p>}
                   {r.note && <p className="whitespace-pre-line bg-gray-50 rounded-lg p-2">Customer note: {r.note}</p>}
                 </div>
@@ -1568,7 +1568,7 @@ export function HeliRequestsPanel({ call }: { call: Call }) {
                   <p className="text-gray-700">{r.contact.name} · {r.contact.email} · {r.contact.phone} · {r.contact.country}</p>
                   {r.accountEmail && r.accountEmail !== r.contact.email && <p className="text-xs text-gray-500">Account: {r.accountEmail}</p>}
                   <p className="text-xs font-semibold uppercase text-gray-500 pt-2">Passengers</p>
-                  {r.passengers.map((p, i) => <p key={i} className="text-gray-700">{i + 1}. {p.fullName}{p.weightKg ? ` · ${p.weightKg} kg` : ''} · born {p.dateOfBirth} · {p.nationality} · {p.idType} {p.idNumber}</p>)}
+                  {r.passengers.map((p, i) => <p key={i} className="text-gray-700">{i + 1}. {!p.idNumber ? 'ID details come when they pay' : <>{p.fullName}{p.weightKg ? ` · ${p.weightKg} kg` : ''} · born {p.dateOfBirth} · {p.nationality} · {p.idType} {p.idNumber}</>}</p>)}
                   {r.medical && (<>
                     <p className="text-xs font-semibold uppercase text-gray-500 pt-2">Medical</p>
                     <p className="text-gray-700 whitespace-pre-line">{r.medical.condition}</p>

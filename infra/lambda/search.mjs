@@ -10,6 +10,7 @@ import * as rw from './rewards.mjs';
 import * as lyrpay from './lyrpay.mjs';
 import { handlePartner, isPartnerRoute } from './partner.mjs';
 import { canCancel, cancelDelivery, prohibitedItem } from './courier.mjs';
+import { cleanPeople, peopleForPayment } from './people.mjs';
 import { STATE_PATTERN, handoffKey, issueHandoff, readHandoff } from './sso.mjs';
 import { notifyCustomer, pushConfig, removePushSubscription, savePushSubscription, twilioAccount } from './notify.mjs';
 import {
@@ -8031,31 +8032,24 @@ const eventTotals = amount => {
   return { amount, service, total: Math.round((amount + service) * 100) / 100 };
 };
 
+const peopleFail = m => { throw new JobError(m); };
+const EVENT_PEOPLE = { idTypes: EVENT_ID_TYPES, noun: 'Attendee' };
+
 function cleanEventRequest(b) {
   const s = (v, max) => String(v ?? '').trim().slice(0, max);
-  const day = v => (/^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s(v, 10)) ? s(v, 10) : '');
   const c = b.contact ?? {};
-  const name = s(c.name, 80), email = s(c.email, 120).toLowerCase(), country = s(c.country, 60);
+  const name = s(c.name, 80), email = s(c.email, 120).toLowerCase();
   if (name.length < 2) throw new JobError('Enter your full name');
   if (!/^\S+@\S+\.\S+$/.test(email)) throw new JobError('Enter a valid email: the tickets are sent there');
   const phone = parsePhoneNumberFromString(s(c.phone, 30), 'US');
   if (!phone?.isValid()) throw new JobError("Enter a valid phone number with the country code, e.g. +44 7700 900123");
+  const country = s(c.country, 60) || countryName(phone.country);
   if (!country) throw new JobError('Enter your country');
   const list = Array.isArray(b.attendees) ? b.attendees.slice(0, EVENT_MAX_TICKETS + 1) : [];
   if (list.length < 1) throw new JobError('Add at least one attendee');
   if (list.length > EVENT_MAX_TICKETS) throw new JobError(`Up to ${EVENT_MAX_TICKETS} tickets per request`);
-  const attendees = list.map((a, i) => {
-    const row = {
-      fullName: s(a?.fullName, 80), dateOfBirth: day(a?.dateOfBirth), nationality: s(a?.nationality, 60),
-      idType: EVENT_ID_TYPES.includes(a?.idType) ? a.idType : '', idNumber: s(a?.idNumber, 30).toUpperCase(),
-    };
-    const who = list.length > 1 ? `Attendee ${i + 1}: ` : '';
-    if (row.fullName.length < 2) throw new JobError(`${who}enter the full name as on their ID`);
-    if (!row.dateOfBirth || Date.parse(row.dateOfBirth) > Date.now()) throw new JobError(`${who}enter a valid date of birth`);
-    if (!row.nationality) throw new JobError(`${who}enter the nationality`);
-    if (!row.idType || row.idNumber.length < 3) throw new JobError(`${who}choose the photo ID they will bring and enter its number`);
-    return row;
-  });
+  // ID details may be blank here: they are required when the customer pays the quoted price
+  const attendees = cleanPeople(list, EVENT_PEOPLE, { full: false, fail: peopleFail });
   const max = b.maxPerTicket === '' || b.maxPerTicket == null ? null : Math.round(Number(b.maxPerTicket) * 100) / 100;
   if (max != null && !(max > 0 && max <= 50000)) throw new JobError('The most you will pay per ticket must be a positive amount in USD');
   if (!b.acceptTerms) throw new JobError('Please accept the ticket terms');
@@ -8168,6 +8162,8 @@ async function handleEventTickets(event) {
         const r = await findMine(body.id);
         if (r.status !== 'quoted' || !r.quote?.amount) throw new JobError('There is nothing to pay on this request');
         if (Date.parse(r.quote.expiresAt) < Date.now()) throw new JobError('This price has expired because ticket prices change. Ask us for a new one at support@lyrtrip.com.', 410);
+        const attendees = peopleForPayment(body.people, r.attendees, EVENT_PEOPLE, peopleFail);
+        await reqs.updateOne({ _id: r._id }, { $set: { attendees, updatedAt: new Date().toISOString() } });
         const t = eventTotals(r.quote.amount);
         const session = await stripe.checkout.sessions.create({
           mode: 'payment',
@@ -9197,17 +9193,23 @@ const heliTotals = amount => {
   return { amount, service, total: Math.round((amount + service) * 100) / 100 };
 };
 
+// Who rides or flies: bikes need no weight, mopeds need a licence and a minimum age
+const heliPeople = r => {
+  const svc = heliService(r);
+  return { idTypes: HELI_ID_TYPES, noun: svc.rental ? 'Rider' : 'Passenger', weight: !svc.rental, licence: !!svc.licence, minAge: svc.licence ? HELI_RENTAL_MIN_AGE : 0, on: r.date };
+};
+
 function cleanHeliRequest(b) {
   const s = (v, max) => String(v ?? '').trim().slice(0, max);
   const day = v => (/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s(v, 10)) ? s(v, 10) : '');
-  const born = v => (/^(19|20)\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(s(v, 10)) ? s(v, 10) : '');
   const time = v => (/^([01]\d|2[0-3]):[0-5]\d$/.test(s(v, 5)) ? s(v, 5) : '');
   const c = b.contact ?? {};
-  const name = s(c.name, 80), email = s(c.email, 120).toLowerCase(), country = s(c.country, 60);
+  const name = s(c.name, 80), email = s(c.email, 120).toLowerCase();
   if (name.length < 2) throw new JobError('Enter your full name');
   if (!/^\S+@\S+\.\S+$/.test(email)) throw new JobError('Enter a valid email: the quote is sent there');
   const phone = parsePhoneNumberFromString(s(c.phone, 30), 'US');
   if (!phone?.isValid()) throw new JobError('Enter a valid phone number with the country code, e.g. +91 98765 43210');
+  const country = s(c.country, 60) || countryName(phone.country);
   if (!country) throw new JobError('Enter your country');
 
   const service = HELI_SERVICES[b.service] ? b.service : 'helicopter';
@@ -9233,22 +9235,8 @@ function cleanHeliRequest(b) {
   const list = Array.isArray(b.passengers) ? b.passengers.slice(0, HELI_MAX_PASSENGERS + 1) : [];
   if (list.length < 1) throw new JobError(rental ? 'Add at least one rider' : 'Add at least one passenger');
   if (list.length > HELI_MAX_PASSENGERS) throw new JobError(`Up to ${HELI_MAX_PASSENGERS} passengers per request; send another request for more`);
-  const passengers = list.map((p, i) => {
-    const row = {
-      fullName: s(p?.fullName, 80), dateOfBirth: born(p?.dateOfBirth), nationality: s(p?.nationality, 60),
-      weightKg: rental ? 0 : Math.round(Number(p?.weightKg)), idType: HELI_ID_TYPES.includes(p?.idType) ? p.idType : '', idNumber: s(p?.idNumber, 30).toUpperCase(),
-    };
-    const who = list.length > 1 ? `${rental ? 'Rider' : 'Passenger'} ${i + 1}: ` : '';
-    const fail = m => { throw new JobError(who ? who + m : m[0].toUpperCase() + m.slice(1)); };
-    if (row.fullName.length < 2) fail(`enter the full name as on their ID`);
-    if (!row.dateOfBirth || Date.parse(row.dateOfBirth) > Date.now()) fail(`enter a valid date of birth`);
-    if (!row.nationality) fail(`enter the nationality`);
-    if (!rental && !(row.weightKg >= 3 && row.weightKg <= 250)) fail(`enter the body weight in kg (operators need it for safe loading)`);
-    if (!row.idType || row.idNumber.length < 3) fail(`choose the photo ID they will bring and enter its number`);
-    if (svc.licence && row.idType !== "Driver's licence") fail(`mopeds and scooters need a driving licence: choose Driver's licence and enter its number`);
-    if (svc.licence && Date.parse(row.dateOfBirth) > Date.parse(date) - HELI_RENTAL_MIN_AGE * 365.25 * 86400 * 1000) fail(`riders must be at least ${HELI_RENTAL_MIN_AGE}`);
-    return row;
-  });
+  // ID details may be blank here: they are required when the customer pays the quoted price
+  const passengers = cleanPeople(list, heliPeople({ service, date }), { full: false, fail: peopleFail });
   const luggageKg = rental ? 0 : Math.max(0, Math.min(1000, Math.round(Number(b.luggageKg) || 0)));
   const budget = b.budget === '' || b.budget == null ? null : Math.round(Number(b.budget) * 100) / 100;
   if (budget != null && !(budget > 0 && budget <= 500000)) throw new JobError('Your budget must be a positive amount in USD');
@@ -9382,6 +9370,8 @@ async function handleHeliRequests(event) {
         const r = await findMine(body.id);
         if (r.status !== 'quoted' || !r.quote?.amount) throw new JobError('There is nothing to pay on this request');
         if (Date.parse(r.quote.expiresAt) < Date.now()) throw new JobError('This price has expired because operator prices change. Ask us for a new one at support@lyrtrip.com.', 410);
+        const passengers = peopleForPayment(body.people, r.passengers, heliPeople(r), peopleFail);
+        await reqs.updateOne({ _id: r._id }, { $set: { passengers, updatedAt: new Date().toISOString() } });
         const t = heliTotals(r.quote.amount);
         const session = await stripe.checkout.sessions.create({
           mode: 'payment',

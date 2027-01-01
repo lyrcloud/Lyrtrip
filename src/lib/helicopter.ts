@@ -51,7 +51,7 @@ export const heliDraftFrom = (r: HeliRequest): HeliDraft => ({
   service: r.service, medical: r.medical ?? { ...NEW_MEDICAL },
   charter: r.charter, roundTrip: r.roundTrip, from: r.from, to: r.to, date: r.date, time: r.time, returnDate: r.returnDate, returnTime: r.returnTime,
   flexibleDates: r.flexibleDates, hours: r.hours == null ? '' : String(r.hours), aircraft: r.aircraft, contact: r.contact,
-  passengers: r.passengers.map(p => ({ ...p, weightKg: String(p.weightKg) })), luggageKg: String(r.luggageKg || ''),
+  passengers: r.passengers.map(p => ({ ...p, weightKg: p.weightKg ? String(p.weightKg) : '' })), luggageKg: String(r.luggageKg || ''),
   budget: r.budget == null ? '' : String(r.budget), note: r.note,
 });
 

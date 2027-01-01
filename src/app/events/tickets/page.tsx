@@ -4,7 +4,8 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import EventTicketForm, { type EventTicketDraft } from '@/components/EventTicketForm';
-import { eventsCall, EVENT_STATUS_STYLE, type EventTicketRequest } from '@/lib/events';
+import { eventsCall, EVENT_STATUS_STYLE, type EventAttendee, type EventTicketRequest } from '@/lib/events';
+import PeopleFields, { peopleReady } from '@/components/PeopleFields';
 import { rememberReturnTo } from '@/lib/returnTo';
 
 const card = 'bg-white rounded-2xl shadow-sm ring-1 ring-gray-100 p-5 sm:p-6';
@@ -24,6 +25,7 @@ export default function EventTicketsPage() {
   const [types, setTypes] = useState<{ ticketTypes: string[]; idTypes: string[] }>({ ticketTypes: [], idTypes: [] });
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; draft: EventTicketDraft } | null>(null);
+  const [paying, setPaying] = useState<{ id: string; people: EventAttendee[] } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,10 +58,16 @@ export default function EventTicketsPage() {
     setBusy(null);
     load();
   };
-  const pay = (r: EventTicketRequest) => act(r.id, async () => {
-    const { url } = await eventsCall<{ url: string }>({ action: 'pay', id: r.id });
+  const pay = (r: EventTicketRequest, people?: EventAttendee[]) => act(r.id, async () => {
+    const { url } = await eventsCall<{ url: string }>({ action: 'pay', id: r.id, ...(people && { people }) });
     window.location.href = url;
   });
+  // The price is accepted here, so this is where ID details are asked for, if they aren't saved already
+  const startPay = (r: EventTicketRequest) => {
+    const people = r.attendees;
+    if (peopleReady(people, false)) pay(r);
+    else setPaying({ id: r.id, people });
+  };
   const cancel = (r: EventTicketRequest) => act(r.id, async () => {
     if (!confirm(`Cancel your ticket request for ${r.event.name}?`)) return;
     await eventsCall({ action: 'request.cancel', id: r.id });
@@ -102,7 +110,7 @@ export default function EventTicketsPage() {
                     <p className="text-xs text-gray-400">
                       {r.quantity} × {r.ticketType}{r.maxPerTicket ? ` · up to ${usd(r.maxPerTicket)} each` : ''} · requested {new Date(r.createdAt).toLocaleDateString()}
                     </p>
-                    <p className="text-xs text-gray-500 mt-0.5">{r.attendees.map(a => a.fullName).join(', ')}</p>
+                    <p className="text-xs text-gray-500 mt-0.5">{r.attendees.map(a => a.fullName).filter(Boolean).join(', ')}</p>
                     {r.quote && (
                       <p className="mt-1 text-gray-700">
                         Tickets {usd(r.quote.amount)} + Lyrtrip service {usd(r.quote.service)} = <span className="font-semibold">{usd(r.quote.total)}</span>
@@ -116,8 +124,8 @@ export default function EventTicketsPage() {
                   </div>
                   <div className="text-right space-y-1">
                     <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${EVENT_STATUS_STYLE[r.status] ?? ''}`}>{r.statusLabel}</span>
-                    {r.status === 'quoted' && r.quote && (
-                      <button onClick={() => pay(r)} disabled={busy === r.id} className={`block ml-auto mt-1 ${small}`}>{busy === r.id ? 'Opening…' : `Pay ${usd(r.quote.total)}`}</button>
+                    {r.status === 'quoted' && r.quote && paying?.id !== r.id && (
+                      <button onClick={() => startPay(r)} disabled={busy === r.id} className={`block ml-auto mt-1 ${small}`}>{busy === r.id ? 'Opening…' : `Pay ${usd(r.quote.total)}`}</button>
                     )}
                     {r.status === 'info_needed' && editing?.id !== r.id && (
                       <button onClick={() => setEditing({ id: r.id, draft: toDraft(r) })} className={`block ml-auto mt-1 ${small}`}>Update details</button>
@@ -127,6 +135,15 @@ export default function EventTicketsPage() {
                     )}
                   </div>
                 </div>
+                {paying?.id === r.id && r.status === 'quoted' && r.quote && (
+                  <div className="mt-4 space-y-3">
+                    <PeopleFields people={paying.people} onChange={people => setPaying({ id: r.id, people })} idTypes={types.idTypes} noun="Ticket" />
+                    <div className="flex gap-2">
+                      <button onClick={() => pay(r, paying.people)} disabled={busy === r.id} className={primary}>{busy === r.id ? 'Opening…' : `Pay ${usd(r.quote.total)}`}</button>
+                      <button onClick={() => setPaying(null)} className="px-4 py-2.5 text-sm font-semibold text-gray-600">Close</button>
+                    </div>
+                  </div>
+                )}
                 {editing?.id === r.id && (
                   <div className="mt-4 space-y-3">
                     <EventTicketForm draft={editing.draft} setDraft={d => setEditing({ id: r.id, draft: d })} ticketTypes={types.ticketTypes} idTypes={types.idTypes} maxTickets={10} />
