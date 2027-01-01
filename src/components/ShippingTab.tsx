@@ -1,15 +1,13 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import CheckoutExtras from '@/components/CheckoutExtras';
+import { ContactFields, fieldClass as input, fieldLabelClass as label, PlaceField, useContact, useFromPlace } from '@/components/ServiceFields';
+import type { AuthenticatedUser } from '@/lib/auth';
+import { NO_PLACE, type Place } from '@/lib/place';
 import { getReferral, idTokenOrNull, type CheckoutExtrasValue, type RewardsQuote } from '@/lib/rewards';
 import { LYRPAY_ENABLED } from '@/lib/lyrpay';
 
-interface Address {
-  name: string; company: string; phone: string; email: string;
-  line1: string; line2: string; city: string; state: string; postalCode: string; country: string;
-}
-interface Item { description: string; category: string; quantity: number; value: string }
 interface Rate {
   id: string; courier: string; umbrella: string | null; logo: string | null;
   minDays: number | null; maxDays: number | null; price: number; currency: string; incoterms: string;
@@ -24,24 +22,21 @@ const CATEGORIES: [string, string][] = [
   ['cameras', 'Cameras'], ['audio_video', 'Audio & video'], ['accessory_no_battery', 'Accessory (no battery)'], ['accessory_with_battery', 'Accessory (with battery)'],
 ];
 
-// ISO 3166 country codes, named in the visitor's language
-const COUNTRY_CODES = ('AD AE AF AG AI AL AM AO AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BW BY BZ CA CD CF CG CH CI CK CL CM CN CO CR CU CV CW CY CZ '
-  + 'DE DJ DK DM DO DZ EC EE EG ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GT GU GW GY HK HN HR HT HU ID IE IL IM IN IQ IR IS IT JE JM JO JP '
-  + 'KE KG KH KI KM KN KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ '
-  + 'OM PA PE PF PG PH PK PL PM PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TG TH TJ TL TM TN TO TR TT TV TW TZ '
-  + 'UA UG US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW').split(' ');
+const BOXES: Record<string, { label: string; lengthCm: number; widthCm: number; heightCm: number }> = {
+  small: { label: 'Small box · 30×20×10 cm', lengthCm: 30, widthCm: 20, heightCm: 10 },
+  medium: { label: 'Medium · 40×30×20 cm', lengthCm: 40, widthCm: 30, heightCm: 20 },
+  large: { label: 'Large · 60×40×40 cm', lengthCm: 60, widthCm: 40, heightCm: 40 },
+};
 
-const EMPTY: Address = { name: '', company: '', phone: '', email: '', line1: '', line2: '', city: '', state: '', postalCode: '', country: '' };
-const NEEDS_STATE = new Set(['US', 'CA', 'MX', 'AU']);
-
-const input = 'w-full px-3 py-2.5 text-sm text-gray-900 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:bg-white focus:border-brand-500 focus:ring-4 focus:ring-brand-100';
-const label = 'block text-xs font-medium text-gray-600 mb-1';
-
-export default function ShippingTab({ user }: { user: { email?: string; name?: string } | null }) {
-  const [from, setFrom] = useState<Address>({ ...EMPTY, email: user?.email ?? '', name: user?.name ?? '' });
-  const [to, setTo] = useState<Address>(EMPTY);
-  const [parcel, setParcel] = useState({ weightKg: '1', lengthCm: '30', widthCm: '20', heightCm: '10' });
-  const [items, setItems] = useState<Item[]>([{ description: '', category: 'fashion', quantity: 1, value: '' }]);
+// Rates need only the two places, the weight and the box; who and what are asked once a courier is chosen
+export default function ShippingTab({ user }: { user: AuthenticatedUser | null }) {
+  const [from, setFrom] = useFromPlace();
+  const [to, setTo] = useState<Place>(NO_PLACE);
+  const [weightKg, setWeightKg] = useState('1');
+  const [box, setBox] = useState('small');
+  const contact = useContact(user);
+  const [them, setThem] = useState({ name: '', phone: '', email: '', unit: '' });
+  const [item, setItem] = useState({ description: '', category: 'fashion', value: '' });
   const [rates, setRates] = useState<Rate[] | null>(null);
   const [international, setInternational] = useState(false);
   const [chosen, setChosen] = useState<Rate | null>(null);
@@ -51,25 +46,25 @@ export default function ShippingTab({ user }: { user: { email?: string; name?: s
   const [loading, setLoading] = useState<'rates' | 'pay' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const countries = useMemo(() => {
-    let names: Intl.DisplayNames | null = null;
-    try { names = new Intl.DisplayNames(undefined, { type: 'region' }); } catch { /* old browser */ }
-    return COUNTRY_CODES.map(c => [c, names?.of(c) ?? c] as const).sort((a, b) => a[1].localeCompare(b[1]));
-  }, []);
-
   const baseUrl = (process.env.NEXT_PUBLIC_SEARCH_LAMBDA_URL ?? '').replace(/\/$/, '');
-  const payload = () => ({
-    from, to,
-    parcel: { ...parcel, items: items.map(i => ({ ...i, value: Number(i.value) || 0 })) },
+  const address = (place: Place, who: { name: string; phone: string; email: string }, line2 = '') => ({
+    name: who.name, phone: who.phone, email: who.email, company: '', line2,
+    line1: place.parts?.line1 ?? '', city: place.parts?.city ?? '', state: place.parts?.state ?? '', postalCode: place.parts?.postalCode ?? '', country: place.parts?.country ?? '',
   });
+  const payload = () => {
+    const { lengthCm, widthCm, heightCm } = BOXES[box];
+    return {
+      from: address(from, contact.contact), to: address(to, them, them.unit),
+      parcel: { weightKg, lengthCm, widthCm, heightCm, items: [{ description: item.description.trim() || 'Parcel', category: item.category, quantity: 1, value: Number(item.value) || 0 }] },
+    };
+  };
   // Any change to the shipment means the rates shown are stale
   const touch = () => { setRates(null); setChosen(null); setError(null); };
-  const setAddr = (side: 'from' | 'to', k: keyof Address, v: string) => {
-    (side === 'from' ? setFrom : setTo)(a => ({ ...a, [k]: v }));
-    if (['city', 'state', 'postalCode', 'country', 'line1'].includes(k)) touch();
-  };
 
   const getRates = async () => {
+    for (const [place, side] of [[from, 'sending'], [to, 'delivery']] as const) {
+      if (!place.parts?.line1 || !place.parts.city) { setError(`Pick the ${side} address from the list, with its street and number`); return; }
+    }
     setLoading('rates');
     setError(null);
     setChosen(null);
@@ -78,7 +73,8 @@ export default function ShippingTab({ user }: { user: { email?: string; name?: s
       const data = await res.json().catch(() => ({}));
       setRates(data.rates ?? []);
       setInternational(!!data.international);
-      if (data.error) setError(data.error);
+      // The shipping partner's own account messages are not for customers
+      if (data.error) setError(/subscription|billing/i.test(data.error) ? 'Parcel shipping is unavailable right now. Please try again later, or use Courier for a delivery across town.' : data.error);
     } catch {
       setError('Could not reach the shipping service. Please try again.');
     } finally {
@@ -88,6 +84,8 @@ export default function ShippingTab({ user }: { user: { email?: string; name?: s
 
   const pay = async (payWith?: 'lyrpay') => {
     if (!chosen) return;
+    if (item.description.trim().length < 2) { setError("Say what's inside"); return; }
+    if (international && !(Number(item.value) > 0)) { setError('Enter what it is worth, for customs'); return; }
     if (!agree) { setError('Please confirm the parcel has no prohibited items.'); return; }
     setLoading('pay');
     setError(null);
@@ -101,6 +99,7 @@ export default function ShippingTab({ user }: { user: { email?: string; name?: s
         }),
       });
       const data = await res.json().catch(() => ({}));
+      contact.save();
       if (data.url) { window.location.href = data.url; return; }
       if (data.priceChanged) void getRates();
       setError(data.error ?? 'Could not start checkout. Please try again.');
@@ -115,30 +114,6 @@ export default function ShippingTab({ user }: { user: { email?: string; name?: s
   const fastest = rates?.length ? [...rates].sort((a, b) => (a.maxDays ?? 99) - (b.maxDays ?? 99))[0].id : null;
   const amountDue = quote && chosen && quote.listedTotal === chosen.price ? quote.amountDue : chosen?.price;
 
-  const addressFields = (side: 'from' | 'to', a: Address) => (
-    <div className="rounded-2xl border border-gray-200 p-4 space-y-3">
-      <p className="font-semibold text-gray-900">{side === 'from' ? '📤 From (sender)' : '📥 To (recipient)'}</p>
-      <div className="grid grid-cols-2 gap-2">
-        <div className="col-span-2 sm:col-span-1"><label className={label}>Full name *</label><input className={input} value={a.name} onChange={e => setAddr(side, 'name', e.target.value)} /></div>
-        <div className="col-span-2 sm:col-span-1"><label className={label}>Company</label><input className={input} value={a.company} onChange={e => setAddr(side, 'company', e.target.value)} /></div>
-        <div><label className={label}>Phone *</label><input className={input} type="tel" placeholder="+1 415 555 2671" value={a.phone} onChange={e => setAddr(side, 'phone', e.target.value)} /></div>
-        <div><label className={label}>Email *</label><input className={input} type="email" value={a.email} onChange={e => setAddr(side, 'email', e.target.value)} /></div>
-        <div className="col-span-2"><label className={label}>Street address *</label><input className={input} value={a.line1} onChange={e => setAddr(side, 'line1', e.target.value)} /></div>
-        <div className="col-span-2"><label className={label}>Apartment, suite (optional)</label><input className={input} value={a.line2} onChange={e => setAddr(side, 'line2', e.target.value)} /></div>
-        <div><label className={label}>City *</label><input className={input} value={a.city} onChange={e => setAddr(side, 'city', e.target.value)} /></div>
-        <div><label className={label}>State / province{NEEDS_STATE.has(a.country) ? ' *' : ''}</label><input className={input} value={a.state} onChange={e => setAddr(side, 'state', e.target.value)} /></div>
-        <div><label className={label}>Postal code</label><input className={input} value={a.postalCode} onChange={e => setAddr(side, 'postalCode', e.target.value)} /></div>
-        <div>
-          <label className={label}>Country *</label>
-          <select className={input} value={a.country} onChange={e => setAddr(side, 'country', e.target.value)}>
-            <option value="">Choose…</option>
-            {countries.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-          </select>
-        </div>
-      </div>
-    </div>
-  );
-
   return (
     <div className="space-y-5">
       <div>
@@ -146,43 +121,19 @@ export default function ShippingTab({ user }: { user: { email?: string; name?: s
         <p className="text-sm text-gray-600">Compare live rates from USPS, FedEx, UPS, DHL and more, pay once, and print your label.</p>
       </div>
 
-      <div className="grid md:grid-cols-2 gap-4">
-        {addressFields('from', from)}
-        {addressFields('to', to)}
+      <div className="grid md:grid-cols-2 gap-3">
+        <PlaceField label="From" value={from} nearMe placeholder="Sender's address" onChange={p => { setFrom(p); touch(); }} />
+        <PlaceField label="To" value={to} placeholder="Any address in the world" onChange={p => { setTo(p); touch(); }} />
       </div>
-
-      <div className="rounded-2xl border border-gray-200 p-4 space-y-3">
-        <p className="font-semibold text-gray-900">📦 Parcel</p>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {([['weightKg', 'Weight (kg)'], ['lengthCm', 'Length (cm)'], ['widthCm', 'Width (cm)'], ['heightCm', 'Height (cm)']] as const).map(([k, l]) => (
-            <div key={k}><label className={label}>{l} *</label>
-              <input className={input} type="number" min={0} step="0.1" value={parcel[k]} onChange={e => { setParcel({ ...parcel, [k]: e.target.value }); touch(); }} /></div>
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="block w-32"><span className={label}>Weight (kg)</span>
+          <input className={input} type="number" min={0.1} max={70} step="0.1" value={weightKg} onChange={e => { setWeightKg(e.target.value); touch(); }} /></label>
+        <div className="flex flex-wrap gap-2 pb-1.5" role="radiogroup" aria-label="Box size">
+          {Object.entries(BOXES).map(([id, b]) => (
+            <button key={id} type="button" role="radio" aria-checked={box === id} onClick={() => { setBox(id); touch(); }}
+              className={`rounded-full px-3.5 py-2 text-sm font-semibold ${box === id ? 'bg-btn text-white' : 'bg-white text-gray-700 ring-1 ring-gray-200'}`}>{b.label}</button>
           ))}
         </div>
-        <p className="text-xs font-medium text-gray-600 pt-1">What&apos;s inside (needed for customs)</p>
-        {items.map((it, i) => {
-          const set = (patch: Partial<Item>) => { setItems(items.map((x, j) => (j === i ? { ...x, ...patch } : x))); touch(); };
-          return (
-            <div key={i} className="grid grid-cols-12 gap-2 items-end">
-              <div className="col-span-12 sm:col-span-4"><input className={input} placeholder="Description, e.g. cotton T-shirts" value={it.description} onChange={e => set({ description: e.target.value })} /></div>
-              <div className="col-span-6 sm:col-span-4">
-                <select className={input} value={it.category} onChange={e => set({ category: e.target.value })}>
-                  {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                </select>
-              </div>
-              <div className="col-span-3 sm:col-span-1"><input className={input} type="number" min={1} title="Quantity" value={it.quantity} onChange={e => set({ quantity: Number(e.target.value) })} /></div>
-              <div className="col-span-3 sm:col-span-2"><input className={input} type="number" min={0} placeholder="Value $" value={it.value} onChange={e => set({ value: e.target.value })} /></div>
-              <div className="col-span-12 sm:col-span-1 text-right">
-                {items.length > 1 && <button type="button" onClick={() => { setItems(items.filter((_, j) => j !== i)); touch(); }} className="text-xs text-red-600 hover:underline">Remove</button>}
-              </div>
-            </div>
-          );
-        })}
-        {items.length < 10 && (
-          <button type="button" onClick={() => setItems([...items, { description: '', category: 'fashion', quantity: 1, value: '' }])} className="text-sm font-medium text-brand-600 hover:underline">
-            + Add another item
-          </button>
-        )}
       </div>
 
       <button onClick={getRates} disabled={loading !== null}
@@ -221,6 +172,21 @@ export default function ShippingTab({ user }: { user: { email?: string; name?: s
       {chosen && (
         <div className="rounded-2xl border border-gray-200 p-4 space-y-3">
           <p className="font-semibold text-gray-900">Pay for your {chosen.courier} label</p>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="block"><span className={label}>What&apos;s inside?</span>
+              <input className={input} maxLength={100} placeholder="e.g. Cotton T-shirts" value={item.description} onChange={e => setItem({ ...item, description: e.target.value })} /></label>
+            <label className="block"><span className={label}>Worth (USD){international ? '' : ', optional'}</span>
+              <input className={input} type="number" min={0} max={10000} value={item.value} onChange={e => setItem({ ...item, value: e.target.value })} /></label>
+            {international && <label className="block sm:col-span-2"><span className={label}>Type of goods, for customs</span>
+              <select className={input} value={item.category} onChange={e => setItem({ ...item, category: e.target.value })}>
+                {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select></label>}
+            {([['name', 'Who gets it?', 'text', 50], ['phone', 'Their phone', 'tel', 30], ['email', 'Their email', 'email', 120], ['unit', 'Their apartment (optional)', 'text', 35]] as const).map(([k, l, type, max]) => (
+              <label key={k} className="block"><span className={label}>{l}</span>
+                <input className={input} type={type} maxLength={max} value={them[k]} onChange={e => setThem({ ...them, [k]: e.target.value })} /></label>
+            ))}
+          </div>
+          <ContactFields state={contact} />
           <CheckoutExtras kind="shipping" listedTotal={chosen.price} currency="USD" signedIn={!!user}
             value={extras} onChange={v => { setExtras(v); setError(null); }} onQuote={setQuote} />
           {international && (

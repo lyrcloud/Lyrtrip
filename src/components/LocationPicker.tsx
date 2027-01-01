@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { getPlacePredictions, getPlaceDetails } from "@/lib/PlacePrediction";
 import { getMyPlace, locationAllowed } from '@/lib/myPlace';
+import type { AddressParts } from '@/lib/place';
 
 interface Prediction {
   place_id: string;
@@ -15,6 +16,8 @@ interface LocationData {
   lat: number;
   lng: number;
   address: string;
+  name?: string;
+  parts?: AddressParts;
 }
 
 interface LocationPickerProps {
@@ -24,6 +27,10 @@ interface LocationPickerProps {
   autoNearMe?: boolean;
   /** 'city' for searches by area (stays), 'address' for pickups and drop-offs */
   nearMeAs?: 'city' | 'address';
+  initialValue?: string;
+  /** Called with what is typed, before a place is picked (the picked place no longer applies) */
+  onText?: (text: string) => void;
+  ariaLabel?: string;
 }
 
 export default function LocationPicker({
@@ -31,26 +38,32 @@ export default function LocationPicker({
   placeholder = 'Select a location',
   autoNearMe = false,
   nearMeAs = 'address',
+  initialValue = '',
+  onText,
+  ariaLabel,
 }: LocationPickerProps) {
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(initialValue);
   const [suggestions, setSuggestions] = useState<Prediction[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
   const [locating, setLocating] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const lookup = useRef(0);  // only the newest lookup may show its list; picking a place ends them all
   const onSelectRef = useRef(onLocationSelect);
   useEffect(() => { onSelectRef.current = onLocationSelect; });
 
   const fillMyLocation = async (quiet = false) => {
+    const mine = ++lookup.current;
     setLocating(true);
     setError(null);
     setSuggestions([]);
     try {
       const place = await getMyPlace();
+      if (mine !== lookup.current) return;  // they typed a place while we were looking
       const address = nearMeAs === 'city' ? place.city : place.address;
       setInput(address);
-      onSelectRef.current({ lat: place.lat, lng: place.lng, address });
+      onSelectRef.current({ lat: place.lat, lng: place.lng, address, parts: place.parts });
     } catch (err) {
       if (!quiet) setError((err as Error).message);
     } finally {
@@ -67,8 +80,10 @@ export default function LocationPicker({
   }, [autoNearMe]);
 
   const handleInputChange = async (value: string) => {
+    const mine = ++lookup.current;
     setInput(value);
     setError(null);
+    onText?.(value);
 
     if (!value.trim()) {
       setSuggestions([]);
@@ -79,7 +94,7 @@ export default function LocationPicker({
 
     try {
       const predictions = await getPlacePredictions(value);
-      setSuggestions(predictions);
+      if (mine === lookup.current) setSuggestions(predictions);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Autocomplete error occurred';
       console.error('Autocomplete error:', err);
@@ -91,13 +106,14 @@ export default function LocationPicker({
   };
 
   const handleSelectLocation = async (prediction: Prediction) => {
+    const mine = ++lookup.current;
     setInput(prediction.description);
     setSuggestions([]);
     setError(null);
 
     try {
       const location = await getPlaceDetails(prediction.place_id);
-      
+      if (mine !== lookup.current) return;  // they typed something else meanwhile
       if (location) {
         onLocationSelect(location);
       } else {
@@ -113,6 +129,7 @@ export default function LocationPicker({
   return (
     <div className="relative w-full">
       <input
+        aria-label={ariaLabel}
         ref={inputRef}
         type="text"
         value={input}
@@ -120,15 +137,26 @@ export default function LocationPicker({
         onFocus={() => setFocused(true)}
         onBlur={() => setTimeout(() => setFocused(false), 200)}
         placeholder={locating ? 'Finding your location…' : placeholder}
-        className="w-full px-4 py-3 text-base text-gray-900 bg-gray-50 border border-gray-200 rounded-xl shadow-sm transition-all duration-200 placeholder:text-gray-400 hover:border-brand-300 hover:bg-white focus:outline-none focus:bg-white focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
+        className="w-full pl-4 pr-14 py-3 text-base text-gray-900 bg-gray-50 border border-gray-200 rounded-xl shadow-sm transition-all duration-200 placeholder:text-gray-400 hover:border-brand-300 hover:bg-white focus:outline-none focus:bg-white focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
         autoComplete="off"
       />
 
-      {loading && (
-        <div className="absolute right-3 top-3.5">
-          <div className="animate-spin h-5 w-5 text-brand-600" />
-        </div>
-      )}
+      <button
+        type="button"
+        onClick={() => { setFocused(false); fillMyLocation(); }}
+        disabled={locating}
+        aria-label="Use my current location"
+        title="Use my current location"
+        className="absolute right-1.5 top-1.5 flex h-10 w-10 items-center justify-center rounded-lg text-brand-600 hover:bg-brand-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-300"
+      >
+        {locating || loading ? (
+          <span className="h-5 w-5 animate-spin rounded-full border-2 border-brand-200 border-t-brand-600" />
+        ) : (
+          <svg aria-hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" className="h-5 w-5">
+            <circle cx="12" cy="12" r="7" /><circle cx="12" cy="12" r="2" fill="currentColor" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+          </svg>
+        )}
+      </button>
 
       {error && (
         <p className="text-red-600 text-sm mt-1">{error}</p>

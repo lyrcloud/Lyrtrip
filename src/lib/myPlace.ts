@@ -1,9 +1,11 @@
 // The visitor's current place for "near me" options: GPS position plus a readable
 // address and city from Google's geocoder, cached for the tab's session.
 
-export interface MyPlace { lat: number; lng: number; address: string; city: string }
+import { addressParts, type AddressParts } from './place';
 
-const KEY = 'lyrtrip_my_place';
+export interface MyPlace { lat: number; lng: number; address: string; city: string; parts?: AddressParts }
+
+const KEY = 'lyrtrip_my_place_2';
 const MAX_AGE_MS = 10 * 60 * 1000;
 let pending: Promise<MyPlace> | null = null;
 
@@ -33,20 +35,21 @@ export function getMyPlace(): Promise<MyPlace> {
     if (!navigator.geolocation) { reject(new Error('Location is not available on this device')); return; }
     navigator.geolocation.getCurrentPosition(async pos => {
       const lat = pos.coords.latitude, lng = pos.coords.longitude;
-      let address = 'Current location', city = '';
+      let address = 'Current location', city = '', parts: AddressParts | undefined;
       const key = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
       if (key) {
         try {
           const data = await (await fetch(`https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${key}`)).json();
-          const results: { formatted_address: string; types: string[]; address_components: { long_name: string; types: string[] }[] }[] = data.results ?? [];
+          const results: { formatted_address: string; types: string[]; address_components: { long_name: string; short_name: string; types: string[] }[] }[] = data.results ?? [];
           if (results[0]) address = results[0].formatted_address;
           const comps = results[0]?.address_components ?? [];
+          if (comps.length) parts = addressParts(comps.map(c => ({ long: c.long_name, short: c.short_name, types: c.types })));
           const part = (t: string) => comps.find(c => c.types.includes(t))?.long_name;
           const locality = results.find(r => r.types.includes('locality'))?.formatted_address;
           city = locality ?? [part('locality') ?? part('administrative_area_level_2'), part('administrative_area_level_1'), part('country')].filter(Boolean).join(', ');
         } catch { /* the coordinates still work */ }
       }
-      const place = { lat, lng, address, city: city || address };
+      const place = { lat, lng, address, city: city || address, parts };
       try { sessionStorage.setItem(KEY, JSON.stringify({ at: Date.now(), place })); } catch { /* storage blocked */ }
       resolve(place);
     }, err => reject(new Error(err.code === err.PERMISSION_DENIED

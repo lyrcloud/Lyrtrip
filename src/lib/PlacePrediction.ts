@@ -1,4 +1,5 @@
 import { GoogleAutocompleteSuggestion } from "./auth";
+import { addressParts, type AddressParts } from './place';
 
 
 export interface PlacePrediction {
@@ -12,6 +13,9 @@ export interface LocationData {
     lat: number;
     lng: number;
     address: string;
+    /** The place's own name, e.g. a restaurant or hospital */
+    name?: string;
+    parts?: AddressParts;
 }
 let sessionToken: google.maps.places.AutocompleteSessionToken | null = null;
 /**
@@ -111,7 +115,7 @@ export async function getPlaceDetails(placeId: string): Promise<LocationData | n
         // Request the correct fields for the new API
         // Valid fields: location, formattedAddress, displayName, etc.
         await place.fetchFields({
-            fields: ['location', 'formattedAddress', 'displayName'],
+            fields: ['location', 'formattedAddress', 'displayName', 'addressComponents'],
             sessionToken: getSessionToken(),
         });
 
@@ -132,6 +136,8 @@ export async function getPlaceDetails(placeId: string): Promise<LocationData | n
                 lat,
                 lng,
                 address: place.formattedAddress || place.displayName?.text || '',
+                name: (typeof place.displayName === 'string' ? place.displayName : place.displayName?.text) || undefined,
+                parts: addressParts((place.addressComponents ?? []).map((c: { longText?: string; shortText?: string; types: string[] }) => ({ long: c.longText ?? '', short: c.shortText ?? '', types: c.types }))),
             };
         } else {
             console.warn('No location found in place:', place);

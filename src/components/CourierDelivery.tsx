@@ -2,24 +2,27 @@
 
 import { useState } from 'react';
 import CheckoutExtras from '@/components/CheckoutExtras';
+import { ContactFields, fieldClass as input, fieldLabelClass as label, PlaceField, useContact, useFromPlace } from '@/components/ServiceFields';
+import type { AuthenticatedUser } from '@/lib/auth';
+import { NO_PLACE, type Place } from '@/lib/place';
 import { getReferral, idTokenOrNull, type CheckoutExtrasValue, type RewardsQuote } from '@/lib/rewards';
 
-interface Stop { name: string; phone: string; line1: string; line2: string; city: string; state: string; postalCode: string; country: string; notes: string }
 interface Quote { price: number; currency: string; pickupMinutes: number | null; totalMinutes: number | null }
 
-const EMPTY: Stop = { name: '', phone: '', line1: '', line2: '', city: '', state: '', postalCode: '', country: 'US', notes: '' };
 const SIZES: [string, string][] = [['small', 'Small (fits in a bag)'], ['medium', 'Medium (a box)'], ['large', 'Large (needs a car)'], ['xlarge', 'Extra large']];
-
-const input = 'w-full px-3 py-2.5 text-sm text-gray-900 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:bg-white focus:border-emerald-500 focus:ring-4 focus:ring-emerald-100';
-const label = 'block text-xs font-medium text-gray-600 mb-1';
 
 // Same-day courier delivery, booked and paid on Lyrtrip (the courier partner's fee + 10%). With `food`, the courier
 // collects a meal the customer has already ordered and paid for at a restaurant, and brings it to them.
-export default function CourierDelivery({ user, food = false }: { user: { email?: string; name?: string } | null; food?: boolean }) {
-  const [pickup, setPickup] = useState<Stop>({ ...EMPTY, name: food ? '' : user?.name ?? '' });
-  const [dropoff, setDropoff] = useState<Stop>({ ...EMPTY, name: food ? user?.name ?? '' : '' });
-  const [item, setItem] = useState({ description: '', size: 'small', value: '' });
-  const [email, setEmail] = useState(user?.email ?? '');
+// Only two places, what it is and who is at the other end: the address parts come from the places.
+export default function CourierDelivery({ user, food = false }: { user: AuthenticatedUser | null; food?: boolean }) {
+  // Sending starts from where the customer is; food comes to where they are
+  const [shared, setShared] = useFromPlace();
+  const [other, setOther] = useState<Place>(NO_PLACE);
+  const [from, to] = food ? [other, shared] : [shared, other];
+  const contact = useContact(user);
+  const [them, setThem] = useState({ name: '', phone: '' });
+  const [note, setNote] = useState('');
+  const [item, setItem] = useState({ description: '', size: 'small' });
   const [leaveAtDoor, setLeaveAtDoor] = useState(false);
   const [agree, setAgree] = useState(false);
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -29,20 +32,39 @@ export default function CourierDelivery({ user, food = false }: { user: { email?
   const [error, setError] = useState<string | null>(null);
 
   const baseUrl = (process.env.NEXT_PUBLIC_SEARCH_LAMBDA_URL ?? '').replace(/\/$/, '');
-  const payload = () => ({ pickup, dropoff, item: { ...item, description: food && item.description.trim() ? `Food order: ${item.description.trim()}` : item.description, value: Number(item.value) || 0 } });
   const stale = () => { setQuote(null); setError(null); };
-  const setStop = (side: 'pickup' | 'dropoff', k: keyof Stop, v: string) => {
-    (side === 'pickup' ? setPickup : setDropoff)(s => ({ ...s, [k]: v }));
-    stale();
+  const me = contact.contact;
+  const stop = (place: Place, who: { name: string; phone: string }, notes: string) => ({
+    name: who.name.trim(), phone: who.phone, notes, line2: '',
+    line1: place.parts?.line1 ?? '', city: place.parts?.city ?? '', state: place.parts?.state ?? '', postalCode: place.parts?.postalCode ?? '', country: place.parts?.country ?? '',
+  });
+  const payload = () => {
+    const description = item.description.trim();
+    const theirs = { name: food ? from.name ?? 'Restaurant' : them.name, phone: them.phone };
+    return {
+      pickup: food ? stop(from, theirs, description) : stop(from, me, ''),
+      dropoff: food ? stop(to, me, note) : stop(to, theirs, note),
+      item: { size: item.size, value: 0, description: food ? `Food order: ${description}` : description },
+    };
+  };
+  const problem = () => {
+    for (const [place, side] of [[from, food ? 'restaurant' : 'pickup'], [to, 'delivery']] as const) {
+      if (!place.label.trim()) return `Choose the ${side} location`;
+      if (!place.parts?.line1 || !place.parts.city) return `Pick the ${side} address from the list, with its street and number, so the courier can find it`;
+    }
+    if (!item.description.trim()) return food ? 'Enter your order number or name' : 'Say what the courier is carrying';
+    return null;
   };
 
   const getQuote = async () => {
+    const missing = problem();
+    if (missing) { setError(missing); return; }
     setLoading('quote');
     setError(null);
     try {
       const res = await fetch(`${baseUrl}/api/delivery/quote`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload()) });
       const data = await res.json().catch(() => ({}));
-      if (data.price) setQuote(data);
+      if (data.price) { setQuote(data); contact.save(); }
       else setError(data.error ?? 'No courier is available for this delivery right now.');
     } catch {
       setError('Could not get a price right now. Please try again.');
@@ -61,7 +83,7 @@ export default function CourierDelivery({ user, food = false }: { user: { email?
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...payload(), email, leaveAtDoor, agreeProhibited: agree, quotedTotal: quote.price,
+          ...payload(), email: me.email, leaveAtDoor, agreeProhibited: agree, quotedTotal: quote.price,
           ...extras, ref: getReferral(), idToken: await idTokenOrNull(),
         }),
       });
@@ -79,23 +101,6 @@ export default function CourierDelivery({ user, food = false }: { user: { email?
   const due = extrasQuote && quote && extrasQuote.listedTotal === quote.price ? extrasQuote.amountDue : quote?.price;
   const fmt = (n: number) => new Intl.NumberFormat(undefined, { style: 'currency', currency: quote?.currency ?? 'USD' }).format(n);
 
-  const stopFields = (side: 'pickup' | 'dropoff', s: Stop) => (
-    <div className="rounded-2xl border border-gray-200 p-4 space-y-2">
-      <p className="font-semibold text-gray-900">{side === 'pickup' ? (food ? '🍽️ Restaurant' : '📍 Pick up from') : '🏁 Deliver to'}</p>
-      <div className="grid grid-cols-2 gap-2">
-        <div><label className={label}>{food && side === 'pickup' ? 'Restaurant name *' : 'Contact name *'}</label><input className={input} value={s.name} onChange={e => setStop(side, 'name', e.target.value)} /></div>
-        <div><label className={label}>Phone *</label><input className={input} type="tel" placeholder="+1 718 555 0100" value={s.phone} onChange={e => setStop(side, 'phone', e.target.value)} /></div>
-        <div className="col-span-2"><label className={label}>Street address *</label><input className={input} value={s.line1} onChange={e => setStop(side, 'line1', e.target.value)} /></div>
-        <div><label className={label}>Apt / suite</label><input className={input} value={s.line2} onChange={e => setStop(side, 'line2', e.target.value)} /></div>
-        <div><label className={label}>City *</label><input className={input} value={s.city} onChange={e => setStop(side, 'city', e.target.value)} /></div>
-        <div><label className={label}>State</label><input className={input} value={s.state} onChange={e => setStop(side, 'state', e.target.value)} /></div>
-        <div><label className={label}>ZIP / postal code</label><input className={input} value={s.postalCode} onChange={e => setStop(side, 'postalCode', e.target.value)} /></div>
-        <div className="col-span-2"><label className={label}>Notes for the courier</label>
-          <input className={input} maxLength={280} placeholder={side === 'pickup' ? (food ? 'e.g. Collect order #482 under Priya at the counter' : 'e.g. Ask at the front desk') : 'e.g. Buzz 4B, leave with doorman'} value={s.notes} onChange={e => setStop(side, 'notes', e.target.value)} /></div>
-      </div>
-    </div>
-  );
-
   return (
     <div className="rounded-2xl border-2 border-emerald-100 bg-emerald-50/30 p-4 sm:p-5 mb-8 space-y-4">
       <div className="flex items-center gap-3">
@@ -109,19 +114,25 @@ export default function CourierDelivery({ user, food = false }: { user: { email?
       </div>
 
       <div className="grid md:grid-cols-2 gap-3">
-        {stopFields('pickup', pickup)}
-        {stopFields('dropoff', dropoff)}
+        <PlaceField label={food ? 'Restaurant' : 'From'} value={from} nearMe={!food} placeholder={food ? 'Restaurant name or address' : 'Pickup address'}
+          onChange={p => { (food ? setOther : setShared)(p); stale(); }} />
+        <PlaceField label={food ? 'Bring it to' : 'To'} value={to} nearMe={food} placeholder="Delivery address"
+          onChange={p => { (food ? setShared : setOther)(p); stale(); }} />
       </div>
-
-      <div className="rounded-2xl border border-gray-200 bg-white p-4 grid sm:grid-cols-4 gap-2">
-        <div className="sm:col-span-2"><label className={label}>{food ? 'Your order *' : 'What are we delivering? *'}</label>
-          <input className={input} placeholder={food ? 'e.g. Order #482: 2 bags, hot food' : 'e.g. House keys, documents, a gift'} value={item.description} onChange={e => { setItem({ ...item, description: e.target.value }); stale(); }} /></div>
-        <div><label className={label}>Size</label>
-          <select className={input} value={item.size} onChange={e => { setItem({ ...item, size: e.target.value }); stale(); }}>
-            {SIZES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select></div>
-        <div><label className={label}>Value ($)</label>
-          <input className={input} type="number" min={0} max={1000} value={item.value} onChange={e => { setItem({ ...item, value: e.target.value }); stale(); }} /></div>
+      <div className={`grid gap-3 ${food ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+        <label className="block"><span className={label}>{food ? 'Order number or name' : 'What is it?'}</span>
+          <input className={input} maxLength={80} placeholder={food ? 'e.g. #482 under Priya' : 'e.g. House keys'} value={item.description} onChange={e => { setItem({ ...item, description: e.target.value }); stale(); }} /></label>
+        {!food && <label className="block"><span className={label}>Who gets it?</span>
+          <input className={input} maxLength={60} placeholder="Their name" value={them.name} onChange={e => { setThem({ ...them, name: e.target.value }); stale(); }} /></label>}
+        <label className="block"><span className={label}>{food ? 'Restaurant phone' : 'Their phone'}</span>
+          <input className={input} type="tel" placeholder="+1 718 555 0100" value={them.phone} onChange={e => { setThem({ ...them, phone: e.target.value }); stale(); }} /></label>
+      </div>
+      <ContactFields state={contact} />
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Size">
+        {SIZES.map(([v, l]) => (
+          <button key={v} type="button" role="radio" aria-checked={item.size === v} onClick={() => { setItem({ ...item, size: v }); stale(); }}
+            className={`rounded-full px-3.5 py-1.5 text-sm font-semibold ${item.size === v ? 'bg-emerald-600 text-white' : 'bg-white text-gray-700 ring-1 ring-gray-200'}`}>{l}</button>
+        ))}
       </div>
 
       <button onClick={getQuote} disabled={loading !== null}
@@ -145,8 +156,8 @@ export default function CourierDelivery({ user, food = false }: { user: { email?
           </div>
           <CheckoutExtras kind="delivery" listedTotal={quote.price} currency={quote.currency} signedIn={!!user}
             value={extras} onChange={v => { setExtras(v); setError(null); }} onQuote={setExtrasQuote} />
-          <div><label className={label}>Your email (receipt and tracking link) *</label>
-            <input className={input} type="email" value={email} onChange={e => setEmail(e.target.value)} /></div>
+          <label className="block"><span className={label}>Apartment or note for the courier (optional)</span>
+            <input className={input} maxLength={280} placeholder="e.g. Apt 4B, buzz twice" value={note} onChange={e => setNote(e.target.value)} /></label>
           <label className="flex items-center gap-2 text-sm text-gray-700">
             <input type="checkbox" checked={leaveAtDoor} onChange={e => setLeaveAtDoor(e.target.checked)} />
             Leave at the door if nobody answers (otherwise the courier brings it back)

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import LegalForm from '@/components/LegalForm';
+import { ContactFields, fieldClass, fieldLabelClass, PlaceField, TypePills, useContact, useFromPlace } from '@/components/ServiceFields';
 import { legalCall, LEGAL_DIRECT, LEGAL_ICON, LEGAL_STATUS_STYLE, type LegalDraft, type LegalOptions, type LegalRequest, type LegalService } from '@/lib/legal';
 import { rememberReturnTo } from '@/lib/returnTo';
 
@@ -21,7 +21,8 @@ export default function LegalPanel({ service }: { service: LegalService }) {
   const { user, loading } = useAuth();
   const [opts, setOpts] = useState<LegalOptions | null>(null);
   const [draft, setDraft] = useState<LegalDraft | null>(null);
-  const [terms, setTerms] = useState(false);
+  const [place, setPlace] = useFromPlace();
+  const contact = useContact(user);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<LegalRequest | null>(null);
@@ -48,7 +49,10 @@ export default function LegalPanel({ service }: { service: LegalService }) {
     if (!draft) return;
     setBusy(true); setError(null);
     try {
-      const r = await legalCall<{ request: LegalRequest }>({ action: 'request', ...draft, acceptTerms: terms });
+      const r = await legalCall<{ request: LegalRequest }>({ action: 'request', ...draft,
+        jurisdiction: (place.parts?.countryName || place.label).slice(0, 80), region: [place.parts?.city, place.parts?.state].filter(Boolean).join(', ').slice(0, 80),
+        contact: { ...contact.contact, country: place.parts?.countryName || place.label }, acceptTerms: true });
+      contact.save();
       setDone(r.request);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
@@ -78,29 +82,32 @@ export default function LegalPanel({ service }: { service: LegalService }) {
           </p>
           <div className="flex gap-3">
             <Link href="/legal/requests" className="text-sm font-semibold text-brand-600">See my requests →</Link>
-            <button type="button" onClick={() => { setDone(null); setTerms(false); }} className="text-sm font-semibold text-gray-600 underline">Request another</button>
+            <button type="button" onClick={() => { setDone(null); }} className="text-sm font-semibold text-gray-600 underline">Request another</button>
           </div>
         </div>
       ) : !opts || !draft ? (
         error ? <p className="text-sm text-red-700">{error}</p> : <div className="py-8 flex justify-center"><div className="h-7 w-7 animate-spin rounded-full border-2 border-brand-200 border-t-brand-600" /></div>
       ) : (
         <>
-          <LegalForm draft={draft} setDraft={setDraft} opts={opts} />
-          <label className="flex items-start gap-2 text-xs text-gray-600">
-            <input type="checkbox" className="mt-0.5" checked={terms} onChange={e => setTerms(e.target.checked)} />
-            <span>
-              I understand Lyrtrip is not a law or accounting firm and does not give advice: it arranges an independent licensed professional, who
-              advises me directly. {direct
-                ? `I pay Lyrtrip a booking fee of ${pct}% of the professional's quoted fee, and I pay the professional's fee to them directly under their own engagement terms; Lyrtrip takes no part of it.`
-                : `I pay their quoted fee plus Lyrtrip's ${pct}% service charge.`} The quote is valid for {opts.quoteHours} hours.
-              Government, court and filing fees not in the quote are mine to pay. If no professional can take my matter, my payment to Lyrtrip is refunded in full.
-            </span>
-          </label>
+          <TypePills types={opts.services[service].categories} value={draft.category} onChange={category => { setDraft({ ...draft, category }); setError(null); }} label="What you need" />
+          <PlaceField label={`Where does this ${service === 'tax' ? 'tax' : 'matter'} apply?`} value={place} nearMe onChange={p => { setPlace(p); setError(null); }} placeholder="City or country" />
+          <label className="block"><span className={fieldLabelClass}>What do you need?</span>
+            <textarea className={fieldClass} rows={2} maxLength={3000} value={draft.description} onChange={e => { setDraft({ ...draft, description: e.target.value }); setError(null); }}
+              placeholder={service === 'tax' ? 'e.g. File my 2026 return: salary plus rental income' : service === 'lawyer' ? 'e.g. My landlord kept my deposit and I have until 20 March' : 'e.g. Register a company with two owners'} />
+            <span className="text-xs text-gray-500">One sentence is enough. Leave out passwords and ID numbers.</span></label>
+          {user && <ContactFields state={contact} />}
+          <p className="text-xs text-gray-500">
+            Free to ask: nothing is charged until you accept the fee (valid {opts.quoteHours} hours). Lyrtrip is not a law or accounting firm and gives no advice: it arranges an independent
+            licensed professional, who advises you directly. {direct
+              ? `You pay Lyrtrip a booking fee of ${pct}% of their quoted fee, and their fee to them directly under their own terms; Lyrtrip takes no part of it.`
+              : `You pay their quoted fee plus Lyrtrip's ${pct}% service charge.`} Government, court and filing fees not in the quote are yours to pay. If no professional can take it,
+            your payment to Lyrtrip is refunded in full. By asking for a fee you accept these terms.
+          </p>
           {error && <div role="alert" className="rounded-lg p-3 text-sm bg-red-50 border border-red-200 text-red-700">{error}</div>}
           {!loading && !user ? (
-            <Link href="/login" onClick={() => rememberReturnTo(`/?tab=${service}`)} className={`${primary} inline-block`}>Sign in to request a quote</Link>
+            <Link href="/login" onClick={() => rememberReturnTo(`/?tab=${service}`)} className={`${primary} inline-block`}>Sign in to get a price</Link>
           ) : (
-            <button type="button" onClick={submit} disabled={busy || !terms || loading} className={`${primary} w-full sm:w-auto`}>{busy ? 'Sending…' : 'Get a fee quote'}</button>
+            <button type="button" onClick={submit} disabled={busy || loading} className={`${primary} w-full sm:w-auto`}>{busy ? 'Sending…' : 'Get my price'}</button>
           )}
         </>
       )}

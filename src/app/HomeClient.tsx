@@ -11,6 +11,7 @@ import Link from 'next/link';
 import AirportInput from '@/components/AirportInput';
 import LocationMap from '@/components/LocationMap';
 import LocationPicker from '@/components/LocationPicker';
+import NearMeButton from '@/components/NearMeButton';
 import { calcNights } from '@/lib/bookings';
 import { useAuth } from '@/context/AuthContext';
 import { Price, useLocale } from '@/i18n/LocaleContext';
@@ -630,7 +631,6 @@ export default function Home() {
   const [uberDropoff, setUberDropoff] = useState<LocationData | null>(null);
   // null: the device's current location
   const [uberPickup, setUberPickup] = useState<LocationData | null>(null);
-  const [uberPickerKey, setUberPickerKey] = useState(0);
   const [uberCity, setUberCity] = useState('');
   const [uberPrices, setUberPrices] = useState<UberRideEstimate[]>([]);
   const [uberPriceLoading, setUberPriceLoading] = useState(false);
@@ -690,11 +690,12 @@ export default function Home() {
       .catch(() => {});
   }, [userLocation, locationLoading, locationError]);
 
-  const ridePickup = uberPickup ?? { ...userLocation, address: 'Current location' };
+  // Never a guessed pickup: without the visitor's place or a typed address there is no price
+  const ridePickup = uberPickup ?? { ...userLocation, address: '' };
 
   // Live, bookable prices when ride booking is on; otherwise typical-rate estimates
   const handleFetchUberPrices = async () => {
-    if (!uberDropoff) return;
+    if (!uberDropoff || !uberPickup) return;
     const searchBase = (process.env.NEXT_PUBLIC_SEARCH_LAMBDA_URL ?? '').replace(/\/$/, '');
     const lambdaBase = (process.env.NEXT_PUBLIC_UBER_LAMBDA_URL ?? '').replace(/\/$/, '');
     setUberPriceLoading(true);
@@ -903,7 +904,6 @@ export default function Home() {
     setUberPriceError(null);
    
     setUberPickup(null);
-    setUberPickerKey(k => k + 1);
   };
 
   // Tapping Stay with your location on shows places near you for tonight; typing a place searches there instead
@@ -2605,46 +2605,29 @@ export default function Home() {
             {RIDE_KINDS[activeTab] && (
               <div>
                 <div>
-                  {/* City header */}
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-2 text-sm text-gray-500">
-                      <span>📍</span>
-                      <span>{uberCity || 'Detecting location…'}</span>
-                      {uberCity && (
-                        <button onClick={() => setUberCity('')} className="text-xs text-black underline hover:no-underline ml-1">
-                          Change city
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
                   <h3 className="text-xl font-bold text-gray-900 mb-3">{RIDE_KINDS[activeTab].title}</h3>
-
-                  <button className="mb-4 px-4 py-2 bg-gray-100 rounded-full text-sm font-medium text-gray-700 hover:bg-gray-200 transition">
-                    🕐 Pickup now ▾
-                  </button>
 
                   {/* Location inputs */}
                   <div className="space-y-2 mb-4">
                     <div className="flex items-center gap-3 px-4 py-3 border border-gray-200 rounded-xl bg-gray-50">
                       <span className="w-3 h-3 rounded-full bg-black shrink-0" />
                       <div className="flex-1">
-                        <LocationPicker key={`pickup-${uberPickerKey}`}
+                        <LocationPicker
+                          ariaLabel="Pickup" initialValue={uberPickup?.address ?? ''} autoNearMe={!uberPickup}
+                          onText={() => { setUberPickup(null); setUberPrices([]); }}
                           onLocationSelect={(loc) => { setUberPickup(loc); setUberPrices([]); setUberPriceError(null); }}
-                          placeholder={!locationLoading && !locationError ? '📍 Pickup: your current location' : 'Enter pickup location'}
+                          placeholder="Pickup address"
                         />
                       </div>
-                      {uberPickup && (
-                        <button onClick={() => { setUberPickup(null); setUberPickerKey(k => k + 1); setUberPrices([]); }}
-                          className="text-xs text-gray-600 underline shrink-0">Use my location</button>
-                      )}
                     </div>
                     <div className="flex items-center gap-3 px-4 py-3 border border-gray-200 rounded-xl bg-gray-50">
                       <span className="w-3 h-3 rounded-sm bg-black shrink-0" />
                       <div className="flex-1">
                         <LocationPicker
+                          ariaLabel="Destination" initialValue={uberDropoff?.address ?? ''}
+                          onText={() => { setUberDropoff(null); setUberPrices([]); }}
                           onLocationSelect={(loc) => { setUberDropoff(loc); setUberPrices([]); setUberPriceError(null); }}
-                          placeholder="Enter destination"
+                          placeholder="Where to?"
                         />
                       </div>
                     </div>
@@ -2654,7 +2637,7 @@ export default function Home() {
 
                   <button
                     onClick={handleFetchUberPrices}
-                    disabled={!uberDropoff || uberPriceLoading}
+                    disabled={!uberDropoff || !uberPickup || uberPriceLoading}
                     className="w-full py-3 bg-black text-white font-bold rounded-xl hover:bg-gray-800 disabled:bg-gray-300 transition mb-5"
                   >
                     {uberPriceLoading ? 'Getting prices…' : 'See prices'}
@@ -2722,6 +2705,7 @@ export default function Home() {
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-2">From</label>
                     <input type="text" name="from" value={formData.from} onChange={handleInputChange} placeholder="Departure city" className={inputClass} />
+                    <NearMeButton as="city" onPick={city => setFormData(prev => ({ ...prev, from: city.split(',')[0] }))} />
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-2">To</label>
@@ -2793,6 +2777,7 @@ export default function Home() {
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-2">Departure Port</label>
                     <input type="text" name="from" value={formData.from} onChange={handleInputChange} placeholder="Port city" className={inputClass} />
+                    <NearMeButton as="city" onPick={city => setFormData(prev => ({ ...prev, from: city.split(',')[0] }))} />
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-2">Departure Date</label>
@@ -2811,14 +2796,6 @@ export default function Home() {
             {/* Dash (Food Delivery) */}
             {(activeTab === 'dash' || activeTab === 'food') && (
               <div>
-                {/* Header row */}
-                <div className="flex items-center justify-between mb-5">
-                  <div className="flex items-center gap-2 text-sm text-gray-500">
-                    <span>📍</span>
-                    <span>{uberCity || 'Detecting location…'}</span>
-                  </div>
-                </div>
-
                 <CourierDelivery key={activeTab} user={user} food={activeTab === 'food'} />
 
               </div>
@@ -2878,6 +2855,7 @@ export default function Home() {
                       <div className={tourForm.sub === 'other' ? 'md:col-span-1' : 'md:col-span-3'}>
                         <label htmlFor="tour-origin" className="block text-sm font-semibold text-gray-700 mb-2">Travelling from</label>
                         <input id="tour-origin" type="text" value={tourForm.origin} onChange={e => setTourForm(f => ({ ...f, origin: e.target.value }))} onKeyDown={e => { if (e.key === 'Enter' && tourReady) handleSearch('tourism'); }} placeholder="City or country, e.g. Hyderabad" className={inputClass} />
+                        <NearMeButton as="city" onPick={city => setTourForm(f => ({ ...f, origin: city }))} />
                       </div>
                       {tourForm.sub === 'other' && (
                         <div className="md:col-span-2">
@@ -2947,6 +2925,7 @@ export default function Home() {
                     <div>
                       <label htmlFor="study-location" className="block text-sm font-semibold text-gray-700 mb-2">Location <span className="text-gray-400 font-normal">(worldwide)</span></label>
                       <input id="study-location" type="text" value={studyForm.location} onChange={e => setStudyForm(f => ({ ...f, location: e.target.value }))} onKeyDown={e => { if (e.key === 'Enter') handleSearch('study'); }} placeholder="City or country" className={inputClass} />
+                      <NearMeButton as="city" onPick={city => setStudyForm(f => ({ ...f, location: city }))} />
                     </div>
                     {searchBtn('study', choice.id === 'study-academy' && !studyForm.location.trim() && !studyForm.query.trim())}
                   </div>
