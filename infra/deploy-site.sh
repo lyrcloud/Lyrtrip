@@ -71,6 +71,8 @@ aws lambda get-function-configuration --function-name $FUNCTION $R --query 'Envi
       if (process.env.ANTHROPIC_API_KEY) cur.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
       // Shipping tab: courier rates and labels from Easyship
       if (process.env.EASYSHIP_API_KEY) cur.EASYSHIP_API_KEY = process.env.EASYSHIP_API_KEY;
+      // Hotels, events, study, jobs and the price calendars (SerpAPI), and ride distances (Google Maps)
+      for (const k of ["SERPAPI_KEY", "GOOGLE_MAPS_API_KEY"]) if (process.env[k]) cur[k] = process.env[k];
       // Partner shipping (partner.mjs): the key Lyrshop calls with, and optional markups on its labels and couriers
       for (const k of ["LYRSHOP_PARTNER_KEY", "LYRSHOP_SHIP_MARKUP", "LYRSHOP_DELIVERY_MARKUP"]) if (process.env[k]) cur[k] = process.env[k];
       // Mobile sign-in: the Lyrtrip Twilio Verify service (the account itself comes from the lyrshop/twilio secret)
@@ -94,6 +96,8 @@ aws lambda get-function-configuration --function-name $FUNCTION $R --query 'Envi
       if (process.env.DUFFEL_STRIPE_SECRET_KEY) cur.DUFFEL_STRIPE_SECRET_KEY = process.env.DUFFEL_STRIPE_SECRET_KEY;
       else delete cur.DUFFEL_STRIPE_SECRET_KEY;   // live Duffel pays with the main STRIPE_SECRET_KEY
       require("fs").writeFileSync(process.argv[1], JSON.stringify({ Variables: cur }));
+      const missing = ["SERPAPI_KEY", "GOOGLE_MAPS_API_KEY", "STRIPE_SECRET_KEY", "MONGODB_URI"].filter(k => !cur[k]);
+      if (missing.length) console.log("WARNING, not set on the live server, so parts of the site will not work:", missing.join(", "));
       console.log("dropped:", dropped.join(", ") || "(none)");
     });' "$ENV_FILE"
 aws lambda update-function-configuration --function-name $FUNCTION $R --timeout 120 \
